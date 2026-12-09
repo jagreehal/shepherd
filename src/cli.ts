@@ -10,6 +10,7 @@
 // shepherd local change [--base <ref>]              (the change before a PR: unpushed commits, staged, unstaged, untracked)
 // shepherd local finish <record.json> [--base <ref>]  (check a local review against that change; complete writes a receipt)
 // shepherd local status [--base <ref>]              (is the change on disk the one a complete review covered?)
+// shepherd local review [--base <ref>] [--json] [--timeout <seconds>]  (one model review of that change, no agent: exits 1 on findings, 2 when it could not run)
 // shepherd local demo [<dir>]                       (a repository with planted bugs to try /shepherd --local on)
 // shepherd init [--preset review-only|local-fix|push] [--from <pack>] [--stacks] [--model <id>]  (scaffold .shepherd/config.yml)
 // shepherd config validate                          (the working tree's policy: exits 1 on a problem)
@@ -59,13 +60,16 @@ import { collect, collectEscapes, score } from "./garden.ts";
 import { collectTraces, tempoHeaders, traceLimits, traceScores } from "./garden-traces.ts";
 import { install, type Outcome, uninstall } from "./install.ts";
 import { exportCase, importRun, loadCases, PostedComments, loadRuns, pick, prepare, runCase, scoreRuns, treeHash } from "./eval.ts";
-import { buildDemo, captureChange, changedRanges, demoBugs, finish, receiptStatus } from "./local.ts";
+import { buildDemo, captureChange, changedRanges, demoBugs, finish, git, receiptStatus } from "./local.ts";
+import { failure, findings, localReview } from "./local-review.ts";
 import { analyzeLog } from "./cilog.ts";
 import { numberDiff } from "./diff.ts";
 import { formatLeads, leadsAt } from "./leads.ts";
 import { prInterdiff, prStack } from "./stack.ts";
 import { flush, recordEvent, traceFile } from "./trace.ts";
-import { compareDiff, issueComments, latestVerdict, listReviews, reviewThreads as prThreads } from "../gate/src/github.ts";
+import { compareDiff, issueComments, latestVerdict, listReviews, reviewThreads as prThreads, withBudget, withDeadline } from "../gate/src/github.ts";
+import { useSettings } from "../gate/src/config.ts";
+import { loadPolicy as reviewerPolicy, readTrusted, shepherdModel } from "../gate/src/policy.ts";
 import { approvedDiffUnchanged } from "../gate/src/retention.ts";
 import { githubSetup, KEY_MODELS, modelProblem, pickModel } from "./setup.ts";
 import { type PrFacts, prStatus } from "./status.ts";
@@ -108,6 +112,7 @@ const USAGE = `usage: shepherd install   [--project | --target <dir>] [--link] [
        shepherd local change [--base <ref>]
        shepherd local finish <record.json> [--base <ref>]
        shepherd local status [--base <ref>]
+       shepherd local review [--base <ref>] [--json] [--timeout <seconds>]
        shepherd local demo [<dir>]
        shepherd init [--preset review-only|local-fix|push] [--from <pack>] [--stacks] [--model <id>] [--yes]
        shepherd review <pr>
@@ -165,6 +170,7 @@ const { values: opts, positionals } = parseArgs({
     "trace-retries": { type: "string" },
     "trace-wait-ms": { type: "string" },
     "trace-cost-usd": { type: "string" },
+    timeout: { type: "string", default: "840" }, // local review: seconds for the whole run, under the documented hook's 900
     base: { type: "string" }, // local: the ref the change is measured from
     from: { type: "string" }, // lens new: a starter lens in lenses/; init: the pack to extend
     json: { type: "boolean", default: false },
@@ -207,9 +213,14 @@ const skillsDest = opts.target ? path.resolve(opts.target) : path.join(base, "sk
 
 const commandsDest = opts.target ? null : path.join(base, "commands");
 
+const timeoutMs = Number(opts.timeout) * 1000;
+
+/** What is left of --timeout, counted from process start, so finding the repository spends it too. */
+const timeLeft = () => Math.floor(timeoutMs - performance.now());
+
 const repoRoot = (() => {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return withBudget(timeLeft(), () => git(process.cwd(), ["rev-parse", "--show-toplevel"])).trim();
   } catch {
     return process.cwd();
   }
@@ -419,6 +430,27 @@ if (command === "install") {
   console.log(JSON.stringify(result, null, 2));
 
   if (result.status !== "reviewed") process.exitCode = 1;
+} else if (command === "local" && sub === "review") {
+  try {
+    if (!(timeoutMs > 0 && timeoutMs <= 86_400_000)) throw new Error("--timeout takes a number of seconds, up to 86400");
+
+    const verdict = await withDeadline(timeLeft(), async () => {
+      const policy = reviewerPolicy(repoRoot);
+
+      useSettings(policy.model ? policy : shepherdModel(policy, (rel) => readTrusted(repoRoot, rel)));
+
+      return localReview(repoRoot, { base: opts.base });
+    });
+
+    const found = verdict ? findings(verdict) : [];
+
+    console.log(opts.json ? JSON.stringify(verdict, null, 2) : found.length ? found.join("\n") : verdict ? "no findings" : "no change to review");
+
+    if (found.length) process.exitCode = 1;
+  } catch (error) {
+    console.error(`local review did not run: ${error instanceof Error ? failure(error) : String(error)}`);
+    process.exit(2); // ends a request still in flight
+  }
 } else if (command === "local" && sub === "demo") {
   const dir = skillRef ? path.resolve(skillRef) : mkdtempSync(path.join(tmpdir(), "shepherd-demo-"));
   const app = orExit(() => buildDemo(dir));

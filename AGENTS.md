@@ -136,7 +136,8 @@ to all of them.
 - **House rules come from the default branch**, never the PR head, so a PR
   cannot relax the rules it is reviewed against. The same holds for
   `.shepherd/lenses.yml` and any skill it names inside the repository: a PR
-  must not choose its own reviewers.
+  must not choose its own reviewers. `shepherd local review` is the one
+  exception (see Local CLI): it posts nothing and sets no status.
 - **A custom lens only reviews; triage applies its `## Fix` guidance under
   every rule here.** The lens brief overrides anything in the wrapped skill
   that asks to edit, run, install, fetch, or ask; its output is findings. A
@@ -216,7 +217,13 @@ which point at them by relative path and say which parts apply.
 - `src/local.ts` reads the developer's repository and never changes it or
   runs its code: untracked files go through a temp copy of the index, git runs
   with hooks and fsmonitor off and every configured filter driver emptied, and
-  scratch and receipts live under the git directory.
+  scratch and receipts live under the git directory. `gate/src/git-safe.ts`
+  holds those git flags; the reviewer's tools, its impact leads, and its
+  house-rule and policy reads use them too.
+- `shepherd local review` reviews the developer's own change on their machine,
+  so it reads house rules from `HEAD`; its policy still comes from the default
+  branch. It writes no receipt, refuses the model gitignored files, and calls no
+  model when the diff adds a credential.
 - A deleted file is a changed range too (its old lines), so deleting a check
   still needs a reviewer. Paths come NUL-delimited or unquoted, never as git
   prints them.

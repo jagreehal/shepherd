@@ -12,6 +12,7 @@ Find your task in the first column:
 | Your task | Start with | What you get |
 | --- | --- | --- |
 | Check a change before you open a pull request | [Review before opening a pull request](/shepherd/guides/local-review/) | Findings or fixes in your working tree |
+| Check each change as your agent finishes it | [Review from an editor hook](/shepherd/guides/local-review/#review-from-an-editor-hook) | Findings handed back to your agent |
 | Work through an open pull request's findings from your agent | [Run your first review](/shepherd/start/quickstart/) | Findings, local fixes, or pushed fixes under your team's policy |
 | Review each pull request in CI | [Set up the review in GitHub Actions](/shepherd/integrations/github-actions/) | One review per push and the `shepherd` status: approved, refused, escalated, or an error |
 

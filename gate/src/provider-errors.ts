@@ -10,14 +10,27 @@ const RATE = "Rate limited: rerun with `/gate` once it clears, or raise the prov
 
 const OUTAGE = "A provider outage, not this PR: rerun with `/gate`";
 
+const MODEL = "The provider does not serve this model: check `model` in .shepherd/gate.yml";
+
+const WINDOW = "The prompt exceeds the model's context window: use a model with a longer one, or a human reviews this PR";
+
+// The same remedies for `shepherd local review`, which has no PR and no `/gate` comment.
+const LOCAL = new Map([
+  [AUTH, "The provider refused the key: `shepherd gate config` shows which key is set"],
+  [RATE, "Rate limited: review again once it clears, or raise the provider's limit"],
+  [OUTAGE, "A provider outage: review again later, or set SHEPHERD_MODEL to another provider's model"],
+  [MODEL, "The provider does not serve this model: check SHEPHERD_MODEL, or `model` in .shepherd/config.yml"],
+  [WINDOW, "The prompt exceeds the model's context window: use a model with a longer one, or review less with --base"],
+]);
+
 // Provider wordings, lowercase, most specific remedy first. They come ahead of the status code: billing errors often
 // arrive as a 401 or 429.
 const SPECIFIC: [string, string[]][] = [
   [BILLING, ["creditserror", "freeusagelimiterror", "insufficient balance", "insufficient credits", "insufficient account funds", "no credits remaining", "out of credits", "credit balance is too low", "used all available credits", "requires more credits", "spending cap", "spending limit", "key limit exceeded", "check your plan and billing", "free_tier_requests", "specified api usage limits", "free usage exceeded"]],
   ["A plan's usage window ran out: wait for it to reset or raise the limit", ["usage limit has been reached", "hit your usage limit", "usage limit reached", "usage limit exceeded"]],
   ["The router's data policy or guardrails exclude every provider of this model: widen them or pick another model", ["no endpoints available matching"]],
-  ["The provider does not serve this model: check `model` in .shepherd/gate.yml", ["model not found", "model_not_found", "modelnotfound", "does not exist or you do not have access"]],
-  ["The prompt exceeds the model's context window: use a model with a longer one, or a human reviews this PR", ["prompt is too long", "exceeds context window", "maximum context length", "context_length_exceeded"]],
+  [MODEL, ["model not found", "model_not_found", "modelnotfound", "does not exist or you do not have access"]],
+  [WINDOW, ["prompt is too long", "exceeds context window", "maximum context length", "context_length_exceeded"]],
 ];
 
 // Read when no status code settled it. "rate limit" needs its separator, which keeps `x-ratelimit-*` headers out.
@@ -67,8 +80,9 @@ export function failureText(e: Error): string {
 /**
  * The fix for a provider's error, or null for any other text. `reviewer …`, `review stopped …` and `claude returned …` are gate's
  * own errors and quote the model, so they stay out. `provider`, on the api backend, adds the billing page.
+ * `local` words the fix for a review with no PR.
  */
-export function explainFailure(text: string, provider?: string): string | null {
+export function explainFailure(text: string, provider?: string, local = false): string | null {
   if (/^(reviewer |review stopped|claude returned)/.test(text)) return null;
   const lower = text.toLowerCase();
   const fix = matching(SPECIFIC, lower) ?? byStatus(lower) ?? matching(GENERAL, lower);
@@ -76,5 +90,5 @@ export function explainFailure(text: string, provider?: string): string | null {
   if (!fix) return null;
   const page = fix === BILLING && provider ? BILLING_PAGE.get(provider) : undefined;
 
-  return `${fix}${page ? ` (${page})` : ""}.`;
+  return `${(local && LOCAL.get(fix)) || fix}${page ? ` (${page})` : ""}.`;
 }

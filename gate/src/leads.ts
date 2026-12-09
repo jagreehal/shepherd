@@ -2,6 +2,7 @@
 // them, and the test files that sit beside each changed source file. Advisory context only: a lead says where to
 // look, it never stands in for reading the diff, and nothing here gates.
 import { execFileSync } from "node:child_process";
+import { gitSafe } from "./git-safe.ts";
 import { callTimeout } from "./github.ts";
 import { isSizeExempt, LOCKFILE_RE } from "./policy.ts";
 
@@ -209,9 +210,13 @@ export function impactLeads(diff: string, changed: string[], deps: LeadDeps): Le
 
 /** Leads over a checkout, through git: no PR code runs. Null when git fails, so the prompt simply goes without. */
 export function leadsAt(root: string, diff: string, changed: string[]): Leads | null {
+  let safe: string[] | undefined;
+
   const git = (...args: string[]) => {
+    safe ??= gitSafe(root);
+
     try {
-      return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 << 20, timeout: callTimeout(), stdio: ["ignore", "pipe", "ignore"] });
+      return execFileSync("git", [...safe, "-C", root, ...args], { encoding: "utf8", maxBuffer: 16 << 20, timeout: callTimeout(), stdio: ["ignore", "pipe", "ignore"] });
     } catch (e) {
       // git grep exits 1 for "no matches", which is an answer.
       if (e instanceof Error && "status" in e && e.status === 1) return "";

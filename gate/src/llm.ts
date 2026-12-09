@@ -13,12 +13,13 @@ import { createGateway, gateway, generateText, stepCountIs, tool, ToolChoiceViol
 import type { runWithSpan, Span, SpanStatusCode } from "autotel";
 import { estimateLLMCost, registerModelPricing } from "autotel-genai/cost";
 import { createGenAiGuard, parseGuardRules } from "autotel-genai/guard";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { dropBlankProviderEnv } from "./env.ts";
 import { DEFAULT_GUARD as DEFAULT_GUARD_SETTINGS, guardShorthand, setting } from "./config.ts";
+import { gitSafe } from "./git-safe.ts";
 import { callTimeout } from "./github.ts";
 import { Effort, Pricing } from "./policy.ts";
 
@@ -226,9 +227,13 @@ export function languageModel(id: string, session: string): LanguageModel {
   }
 }
 
-/** read_file, grep and glob over the checkout. Every path resolves inside the repository, through symlinks. */
-export function repoTools(root: string) {
+/**
+ * read_file, grep and glob over the checkout. Every path resolves inside the repository, through symlinks.
+ * `workingTree`: a developer's own checkout, so new untracked files are searched and gitignored ones (.env) are refused.
+ */
+export function repoTools(root: string, workingTree = false) {
   const real = realpathSync(root);
+  const safe = [...gitSafe(real), "-C", real];
 
   const inside = (p: string) => {
     const abs = path.resolve(real, p);
@@ -247,12 +252,15 @@ export function repoTools(root: string) {
     // Git's own files are no part of the review, and .git/config can hold a token.
     if ([abs, target].some((p) => path.relative(real, p).toLowerCase().split(path.sep).includes(".git"))) throw new Error("path is inside .git");
 
+    // Exit 1 is "not ignored"; any other answer refuses the read.
+    if (workingTree && target !== real && spawnSync("git", [...safe, "check-ignore", "-q", "--", target], { timeout: callTimeout() }).status !== 1) throw new Error("path is gitignored");
+
     return abs;
   };
 
   const git = (args: string[]) => {
     try {
-      return execFileSync("git", ["-C", real, ...args], { encoding: "utf8", maxBuffer: 8 << 20, timeout: callTimeout() });
+      return execFileSync("git", [...safe, ...args], { encoding: "utf8", maxBuffer: 8 << 20, timeout: callTimeout() });
     } catch (e) {
       // git grep exits 1 for "no matches", which is an answer.
       if (e instanceof Error && "status" in e && e.status === 1) return "(no matches)";
@@ -274,12 +282,12 @@ export function repoTools(root: string) {
     grep: tool({
       description: "Search tracked files with an extended regex (git grep -nE). Optional path prefix to narrow.",
       inputSchema: z.object({ pattern: z.string(), path: z.string().optional() }),
-      execute: async ({ pattern, path: p }) => git(["grep", "-nIE", "--", pattern, ...(p ? [inside(p)] : [])]).slice(0, 20_000),
+      execute: async ({ pattern, path: p }) => git(["grep", "-nIE", ...(workingTree ? ["--untracked"] : []), "--", pattern, ...(p ? [inside(p)] : [])]).slice(0, 20_000),
     }),
     glob: tool({
       description: "List tracked files matching a glob, e.g. 'src/**/*.ts'.",
       inputSchema: z.object({ pattern: z.string() }),
-      execute: async ({ pattern }) => git(["ls-files", "--", pattern]).slice(0, 20_000),
+      execute: async ({ pattern }) => git(["ls-files", ...(workingTree ? ["--cached", "--others", "--exclude-standard"] : []), "--", pattern]).slice(0, 20_000),
     }),
   };
 }
@@ -361,6 +369,8 @@ type Options<T> = {
   system: string;
   prompt: string;
   repoRoot: string;
+  /** See `repoTools`. */
+  workingTree?: boolean;
   session: string;
   verbose?: boolean;
   guard?: string;
@@ -465,7 +475,7 @@ export async function reviewWithTools<T>(o: Options<T>): Promise<ToolReview<T>> 
   let nudged = false;
 
   const tools: ToolSet = {
-    ...repoTools(o.repoRoot),
+    ...repoTools(o.repoRoot, o.workingTree),
     [SUBMIT]: tool({
       description: "Submit your final verdict. Call it exactly once, when you have decided; it ends the review.",
       inputSchema: o.schema,

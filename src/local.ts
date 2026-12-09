@@ -6,33 +6,12 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-
-// Settings that would run user code or write inside `.git` during a read, off for every call. quotePath off
-// keeps non-ASCII names readable; names with quotes, backslashes or control characters are still quoted.
-const GIT_SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "core.quotePath=false"];
+import { gitSafe } from "../gate/src/git-safe.ts";
+import { callTimeout, TimedOut } from "../gate/src/github.ts";
 
 const DIFF_FLAGS = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames"];
 
 const RUN: ExecFileSyncOptionsWithStringEncoding = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 };
-
-/**
- * A `.gitattributes` filter runs its configured clean, smudge or process command whenever git reads or writes
- * a working-tree file, so capture would execute repository-chosen code. Every driver in config gets empty
- * commands, which git skips, and loses `required`.
- */
-function filtersOff(cwd: string): string[] {
-  let names: string[] = [];
-
-  try {
-    names = execFileSync("git", ["config", "--null", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process|required)$"], { ...RUN, cwd }).split("\0");
-  } catch {
-    // git config exits 1 when nothing matches: no drivers to switch off.
-  }
-
-  const drivers = new Set(names.filter(Boolean).map((n) => n.slice("filter.".length, n.lastIndexOf("."))));
-
-  return [...drivers].flatMap((d) => ["clean", "smudge", "process"].flatMap((k) => ["-c", `filter.${d}.${k}=`]).concat("-c", `filter.${d}.required=false`));
-}
 
 /** Copy the repository's index to `dest`, if it has one, keeping its timestamps. */
 export function copyIndex(repoRoot: string, dest: string): void {
@@ -48,12 +27,14 @@ export function copyIndex(repoRoot: string, dest: string): void {
 }
 
 /** git with hooks, fsmonitor, gc and every filter driver off: a read never runs repository-chosen commands. */
-export const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv): string => execFileSync("git", [...GIT_SAFE, ...filtersOff(cwd), ...args], { ...RUN, cwd, env: { ...process.env, ...env } });
+export const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv): string => execFileSync("git", [...gitSafe(cwd), ...args], { ...RUN, cwd, timeout: callTimeout(), env: { ...process.env, ...env } });
 
 const gitOr = (cwd: string, args: string[]): string | null => {
   try {
     return git(cwd, args).trim() || null;
-  } catch {
+  } catch (e) {
+    if (TimedOut.safeParse(e).success) throw e;
+
     return null;
   }
 };

@@ -107,6 +107,7 @@ To find the option that fits, compare what starts each one and what it may chang
 | [Review in GitHub Actions](/shepherd/integrations/github-actions/) | A push, a pull request marked ready, or a `/review` comment | Your Actions runner | Nothing |
 | [`/shepherd <pr>`](/shepherd/start/quickstart/) | You run it in your coding agent | Your machine | Nothing, your working tree, or the pull request branch, as `fixes.mode` allows |
 | [`/shepherd --local`](/shepherd/guides/local-review/) | You run it before you open a pull request | Your machine | Your working tree only. It doesn't commit or push |
+| [`shepherd local review`](/shepherd/guides/local-review/#review-from-an-editor-hook) | You run it from the terminal, or an editor hook does | Your machine | Nothing, and it posts nothing |
 | [`shepherd gate <pr> --dry-run`](/shepherd/reference/commands/) | You run it from the terminal | Your machine | Nothing, and it posts nothing |
 
 The review in CI and the local skills read the same policy and lenses. If your repository also runs Claude Code Review, keep one `REVIEW.md` for both: Shepherd [reads it the same way](/shepherd/integrations/github-actions/#reviewmd-as-claude-code-review-reads-it).
