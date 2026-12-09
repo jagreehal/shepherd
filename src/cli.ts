@@ -444,7 +444,9 @@ if (command === "install") {
 
     const found = verdict ? findings(verdict) : [];
 
-    console.log(opts.json ? JSON.stringify(verdict, null, 2) : found.length ? found.join("\n") : verdict ? "no findings" : "no change to review");
+    const notes = verdict ? verdict.notes.map((n) => `- ${n} (not blocking)`) : [];
+
+    console.log(opts.json ? JSON.stringify(verdict, null, 2) : [...(found.length ? found : [verdict ? "no findings" : "no change to review"]), ...notes].join("\n"));
 
     if (found.length) process.exitCode = 1;
   } catch (error) {

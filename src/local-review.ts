@@ -1,13 +1,13 @@
-// `shepherd local review`: one model review of the local change, for the terminal or an editor hook. House rules come
-// from HEAD, so a REVIEW.md committed on the branch applies before it merges.
+// `shepherd local review`: one model review of the local change, for the terminal or an editor hook. House rules and team
+// rule packs come from HEAD, so a REVIEW.md or lens committed on the branch applies before it merges.
 import { readFileSync } from "node:fs";
 import type { LanguageModel } from "ai";
 import { setting } from "../gate/src/config.ts";
-import { TimedOut } from "../gate/src/github.ts";
+import { pinnedPacks, TimedOut } from "../gate/src/github.ts";
 import { houseRulesPrompt, readHouseRules } from "../gate/src/house-rules.ts";
 import { keySource, parseModelId, reviewWithTools } from "../gate/src/llm.ts";
 import { formatLeads, leadsAt } from "../gate/src/leads.ts";
-import { addedSecrets } from "../gate/src/policy.ts";
+import { addedSecrets, inheritRules, loadPolicy, readTrusted, ruleFlags } from "../gate/src/policy.ts";
 import { explainFailure, failureText } from "../gate/src/provider-errors.ts";
 import { DIFF_MAX, diffCut, diffIndex, type LLMVerdict, oneLine, parseVerdict, readableSections, readAll, sanitize, VerdictSchema, verdictKeys } from "../gate/src/reviewer.ts";
 import { captureChange, git } from "./local.ts";
@@ -16,12 +16,37 @@ const BRIEF = `You review a developer's change on their own machine, before it i
 Tools: you can read files and search the checkout, nothing else. The working tree holds the change. Do not modify anything.
 1. Read the diff. Read the source around anything that looks off, and the callers the impact leads name.
 2. Verify before you flag: never claim a symbol is missing from the diff alone; grep to confirm. Run new code in your head on one ordinary input and compare the result with its name and its test. A wrong result you can show is an issue.
-3. Report only what the change adds or makes worse, each finding once: issues hold bugs you can show with an ordinary input, standards hold REVIEW.md breaches. A breach never goes in issues as well. Leave out style preferences, and any finding whose fix would guard a case that cannot happen, add an abstraction with one use, or test a tautology.
+3. Report only what the change adds or makes worse, each finding once: issues hold bugs you can show with an ordinary input, standards hold REVIEW.md breaches. A breach never goes in issues as well. A team rule break goes in one place only, naming its rule id: in issues when its pack says REFUSE or ESCALATE, in notes when its pack says to note it. notes hold nothing else. Leave out style preferences, and any finding whose fix would guard a case that cannot happen, add an abstraction with one use, or test a tautology.
 
-Verdicts: APPROVE when issues and standards are both empty, REFUSE when either holds a finding, ESCALATE when a risk could not be verified. next_steps is empty.
+Verdicts: APPROVE when issues and standards are both empty, whatever notes hold, REFUSE when either holds a finding, ESCALATE when a risk could not be verified. next_steps is empty.
 
 Finish by calling submit_verdict with exactly these keys:
 ${verdictKeys()}`;
+
+/** The gate's team rule packs for the changed files, as committed at HEAD. Null when none apply. */
+function teamRules(repoRoot: string, files: string[]): string | null {
+  const read = (rel: string) => readTrusted(repoRoot, rel, "HEAD");
+  const fetchPinned = pinnedPacks(repoRoot);
+  let flags;
+
+  try {
+    const { policy, missing } = inheritRules(loadPolicy(repoRoot, "HEAD"), read, fetchPinned);
+    const packs = ruleFlags(policy, files, read, fetchPinned);
+
+    for (const m of [...missing, ...packs.missing]) console.error(`rule pack not applied: ${m}`);
+    flags = packs.flags;
+  } catch (e) {
+    if (TimedOut.safeParse(e).success) throw e;
+
+    if (!(e instanceof Error && e.message.startsWith("missing the reviewer's policy"))) console.error(`rule packs not applied: ${e instanceof Error ? e.message : e}`);
+
+    return null;
+  }
+
+  if (!flags.length) return null;
+
+  return `# The team's rules\n\nThe rule packs the team's review applies, as committed at HEAD, each for the changed files it names.\n\n${flags.map((f) => `## ${f.name}, for ${oneLine(f.files.join(", "), 2000)}\n\n${f.instruction}`).join("\n\n")}`;
+}
 
 type Options = { base?: string; model?: LanguageModel };
 
@@ -52,7 +77,7 @@ export async function localReview(repoRoot: string, o: Options = {}): Promise<LL
     modelId: setting("model"),
     model: o.model,
     schema: VerdictSchema,
-    system: [rules, BRIEF].filter(Boolean).join("\n\n"),
+    system: [rules, teamRules(repoRoot, change.files), BRIEF].filter(Boolean).join("\n\n"),
     prompt: [
       ...(cut ? ["The diff below is cut. Read the rest with read_diff before you approve:", ...diffIndex(cut), ""] : []),
       ...(leads.length ? ["Impact leads (where to look beyond the diff):", ...leads, ""] : []),

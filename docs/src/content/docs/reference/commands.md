@@ -56,7 +56,7 @@ These commands capture and check a [local review](/shepherd/guides/local-review/
 | `shepherd local change [--base <ref>]` | Capture the current change and its fingerprint |
 | `shepherd local finish <record.json> [--base <ref>]` | Check review completeness and write a receipt when complete; exits 2 when incomplete |
 | `shepherd local status [--base <ref>]` | Check whether the receipt covers current content; exits 1 unless `reviewed` |
-| `shepherd local review [--base <ref>] [--json] [--timeout <seconds>]` | One review of the change by `SHEPHERD_MODEL`, else the repository's configured model, with no PR and no coding agent, under the `REVIEW.md` files committed at `HEAD`; prints each finding, exits 1 when there are any and 2 when the review could not run |
+| `shepherd local review [--base <ref>] [--json] [--timeout <seconds>]` | One review of the change by `SHEPHERD_MODEL`, else the repository's configured model, with no PR and no coding agent, under the `REVIEW.md` files and team rule packs committed at `HEAD`; prints each finding and each broken `note` rule, exits 1 when there are findings and 2 when the review could not run |
 | `shepherd local demo [<dir>]` | Create the planted-bug demonstration repository |
 | `shepherd acceptance <suggest\|local> [--pr <n>] -- <agent-command>...` | Run an agent and check its writes against the mode |
 

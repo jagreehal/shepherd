@@ -16,7 +16,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { notify, notifyOn } from "./notify.ts";
 import { computeFamiliarity, ensureFullHistory, familiarityEvidence, type AuthorFamiliarity } from "./familiarity.ts";
-import { AUTOMATED_HEADER, issueComments, callTimeout, EVIDENCE_UNSEEN_MARKER, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
+import { AUTOMATED_HEADER, issueComments, callTimeout, EVIDENCE_UNSEEN_MARKER, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, pinnedPacks, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
 import {
   DEFAULTS_DIR,
   denial,
@@ -520,7 +520,7 @@ const gateVerdict = gated.gates.every((g) => g.passed) ? "PASSED" : "DENIED";
 
 const flags = titleFlags(policy, pr.title, gated.denied);
 
-const rules = ruleFlags(policy, pr.files.map((f) => f.filename), (rel) => readTrusted(repoRoot, rel, trustedRef), fetchPinned);
+const rules = ruleFlags(policy, pr.files.map((f) => f.filename), (rel) => readTrusted(repoRoot, rel, trustedRef), pinnedPacks(repoRoot));
 
 for (const m of [...inherited, ...rules.missing]) console.error(`rule pack skipped (not on the default branch or the pinned commit, or no rules under ## Review): ${m}`);
 
@@ -881,28 +881,6 @@ await endReviewSpan(
 // the exit code is the verdict, for scripts.
 process.exit(opts.post ? (verdict === "ERROR" ? 1 : 0) : verdict === "APPROVED" ? 0 : 1);
 
-// A pinned pack in another repository comes through gh, so a private one needs a GH_TOKEN that can read it.
-// GitHub serves any commit in a fork network through the parent repository, so the commit must also be on the
-// pack repository's default branch: otherwise a pin could name a commit someone pushed to a fork.
-function fetchPinned(owner: string, repo: string, file: string, sha: string): string | null {
-  const api = (...args: string[]) => execFileSync("gh", ["api", ...args], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() }).trim();
-
-  try {
-    const branch = api(`repos/${owner}/${repo}`, "--jq", ".default_branch");
-    const status = api(`repos/${owner}/${repo}/compare/${branch}...${sha}`, "--jq", ".status");
-
-    if (status !== "behind" && status !== "identical") {
-      console.error(`rule pack ${owner}/${repo}@${sha.slice(0, 7)}: that commit is not on ${branch}, so it is not trusted`);
-
-      return null;
-    }
-
-    return api("-H", "Accept: application/vnd.github.raw", `repos/${owner}/${repo}/contents/${file}?ref=${sha}`);
-  } catch {
-    return null;
-  }
-}
-
 /** Whether a stacked parent is approved on its current head; false when its reviews cannot be read. */
 function parentApproved(repo: string, stack: { parent: number; parentHead: string }): boolean {
   try {
@@ -929,6 +907,7 @@ function stackDeps(): StackDeps {
  */
 function trustedPolicy(ref: string): Inherited & { backends: Backend[]; summary: string } {
   const read = (rel: string) => readTrusted(repoRoot, rel, ref);
+  const fetchPinned = pinnedPacks(repoRoot);
   const own = inheritRules(loadPolicy(repoRoot, ref), read, fetchPinned);
   // No `model:` in the gate's policy: the loop's models.loop drives the gate too
   const inherited = own.policy.model ? own : { ...own, policy: shepherdModel(own.policy, read, fetchPinned) };
