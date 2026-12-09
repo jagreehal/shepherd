@@ -1,0 +1,13 @@
+# A separate release owner reviews changes to CI, Shepherd policy, and
+# the files that control how the npm package is built and published.
+# @jaggitadmin must have write access to this repository, and main must
+# require review from Code Owners for GitHub to enforce these rules.
+
+/.github/                    @jaggitadmin
+/.shepherd/                  @jaggitadmin
+/package.json                @jaggitadmin
+/bun.lock                    @jaggitadmin
+/bunfig.toml                 @jaggitadmin
+/.node-version               @jaggitadmin
+/.changeset/                 @jaggitadmin
+/tools/sync-gate-version.ts   @jaggitadmin

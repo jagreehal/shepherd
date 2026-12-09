@@ -76,6 +76,8 @@ L0  shepherd local change                 -> fingerprint, patch_path, ranges
 - **Incomplete is not clean.** When `finish` says `incomplete`, retry the
   missing lens or stage once; still incomplete, stop and list what was not
   reviewed.
+- **`shepherd local review` is a separate check** for editor hooks: one model,
+  no lenses, no receipt. Its `no findings` does not make a round clean.
 - Validation requests go through `references/dispatch.md` as on a PR.
 
 Report one of these, with the round count, the fixes by file, and every

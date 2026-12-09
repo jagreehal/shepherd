@@ -58,7 +58,7 @@ const fieldType = (f: JsonField): string =>
   : (f.type ?? "any");
 
 /** The verdict's keys for the prompt, from `VerdictSchema`, so the prompt and the schema can't describe a field differently. */
-function verdictKeys(): string {
+export function verdictKeys(): string {
   // SAFETY: z.toJSONSchema of a z.object always has `properties`, and JsonField only reads keys JSON Schema defines.
   const { properties } = z.toJSONSchema(VerdictSchema) as { properties: Record<string, JsonField> };
 
@@ -133,7 +133,7 @@ export function splitReviewChanges(body: string): { body: string; changes: strin
 
 const TRAILER_RE = /^(Shepherd(?:-Lens)?):\s*(\S+)\s*$/gm;
 
-const DIFF_MAX = 400_000;
+export const DIFF_MAX = 400_000;
 
 const DELTA_MAX = 40_000;
 

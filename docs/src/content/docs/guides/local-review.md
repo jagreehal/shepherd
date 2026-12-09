@@ -96,6 +96,48 @@ Local mode ends with one of these results:
 
 Local mode never reports a change as merge-ready. Merge readiness belongs to the review on the pull request and its `shepherd` status.
 
+## Review from an editor hook
+
+`shepherd local review` runs one review of the change without a coding agent, so a hook can call it. It makes no edits, commits or GitHub writes, and writes no receipt, so `shepherd local status` still needs a `/shepherd --local` or `/swarm --local` review.
+
+- **Change**: the same change `shepherd local change` captures. `--base HEAD` reviews only uncommitted work.
+- **Rules**: the root `REVIEW.md` and each subdirectory `REVIEW.md` above a changed file, as committed at `HEAD`. Commit a new rule to apply it.
+- **Model**: `SHEPHERD_MODEL`, else the model in the default branch's `.shepherd/config.yml`, with that provider's key. The reviewer's other settings, such as `guard` and `pricing`, come from the same file.
+- **What the model sees**: the diff, the names of files that call or test the code you changed, and any file in the repository that `.gitignore` doesn't exclude. If the diff adds a credential, Shepherd reports it and calls no model.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No findings, or no change to review |
+| 1 | Findings, one per line on stdout. A risk the model couldn't rule out, diff it didn't read, or files that changed during the review count as findings |
+| 2 | The review could not run or ran out of time; stderr gives the reason, and the fix when the provider caused it |
+
+Claude Code hands a `Stop` hook's output back to the agent only when the hook exits 2 and writes to stderr, so wrap the command. Save this as `.claude/hooks/shepherd-review.sh` and make it executable:
+
+```bash
+#!/bin/bash
+# One review per turn: let the agent stop the second time.
+grep -q '"stop_hook_active": *true' && exit 0
+
+cd "$CLAUDE_PROJECT_DIR" || exit 1
+findings=$(SHEPHERD_MODEL=amazon-bedrock/zai.glm-5 AWS_REGION=eu-west-2 shepherd local review --base HEAD)
+
+case $? in
+  0) exit 0 ;;
+  1) echo "$findings" >&2; exit 2 ;; # back to the agent
+  *) exit 1 ;;                       # could not run: shown to you, not the agent
+esac
+```
+
+Then add it to `.claude/settings.json`. The hook's timeout is in seconds. Keep it above the review's own limit, 840 seconds unless you pass `--timeout <seconds>`, so Shepherd has time to report:
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/shepherd-review.sh", "timeout": 900 }] }]
+  }
+}
+```
+
 ## Try it on planted bugs
 
 To see a local review find real bugs, create the demo repository:

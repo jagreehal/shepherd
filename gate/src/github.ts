@@ -56,6 +56,23 @@ export function withBudget<T>(ms: number, fn: () => T): T {
   }
 }
 
+/** `withBudget` for async work, which also rejects at the deadline while `fn` still waits on something else. */
+export async function withDeadline<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+  deadline = Date.now() + ms;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("time budget exhausted"), { code: "ETIMEDOUT" })), ms);
+  });
+
+  try {
+    return await Promise.race([fn(), expired]);
+  } finally {
+    clearTimeout(timer);
+    deadline = null;
+  }
+}
+
 /** Runs `fn`, and again after each delay while the error is `transient`. The last error propagates. */
 export function retrying<T>(delays: number[], transient: (e: Error) => boolean, fn: () => T, wait: (ms: number) => void = Bun.sleepSync): T {
   for (let attempt = 0; ; attempt++) {

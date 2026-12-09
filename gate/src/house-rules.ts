@@ -3,6 +3,7 @@
 // lists as applied, and the scrutiny flag for a PR that edits a file the rules link to.
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { gitSafe } from "./git-safe.ts";
 import { TimedOut, callTimeout } from "./github.ts";
 import type { ScrutinyFlag } from "./policy.ts";
 import { SUBDIR_BUDGET, expandIncludes, subdirApplies } from "./review-md.ts";
@@ -60,7 +61,8 @@ export function ruleLinks(file: string, text: string): string[] {
  * reads it (`review-md.ts`). Empty when `ref` does not exist.
  */
 export function readHouseRules(repoRoot: string, ref: string, paths: string[]): HouseRules {
-  const git = (args: string[]) => execFileSync("git", ["--literal-pathspecs", "-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() });
+  const safe = gitSafe(repoRoot);
+  const git = (args: string[]) => execFileSync("git", [...safe, "--literal-pathspecs", "-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() });
 
   const read = (file: string): string | null => {
     try {
