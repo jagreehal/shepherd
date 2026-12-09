@@ -221,8 +221,10 @@ which point at them by relative path and say which parts apply.
   holds those git flags; the reviewer's tools, its impact leads, and its
   house-rule and policy reads use them too.
 - `shepherd local review` reviews the developer's own change on their machine,
-  so it reads house rules from `HEAD`; its policy still comes from the default
-  branch. It writes no receipt, refuses the model gitignored files, and calls no
+  so it reads house rules and team rule packs from `HEAD`; its model and limits
+  still come from the default branch. Packs pinned in another repository load
+  through `pinnedPacks`, as in CI. A broken `note` rule prints as not blocking
+  and leaves the exit code alone. It writes no receipt, refuses the model gitignored files, and calls no
   model when the diff adds a credential.
 - A deleted file is a changed range too (its old lines), so deleting a check
   still needs a reviewer. Paths come NUL-delimited or unquoted, never as git

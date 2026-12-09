@@ -101,13 +101,15 @@ Local mode never reports a change as merge-ready. Merge readiness belongs to the
 `shepherd local review` runs one review of the change without a coding agent, so a hook can call it. It makes no edits, commits or GitHub writes, and writes no receipt, so `shepherd local status` still needs a `/shepherd --local` or `/swarm --local` review.
 
 - **Change**: the same change `shepherd local change` captures. `--base HEAD` reviews only uncommitted work.
-- **Rules**: the root `REVIEW.md` and each subdirectory `REVIEW.md` above a changed file, as committed at `HEAD`. Commit a new rule to apply it.
+- **Rules**: the root `REVIEW.md`, each subdirectory `REVIEW.md` above a changed file, and the team rule packs the review in GitHub Actions applies to those files: `review.rules`, and your lenses through `rules_from`. Shepherd reads them as committed at `HEAD`, so commit a new rule to apply it.
+- **Pinned packs**: Shepherd fetches a `github:owner/repo/path@<sha>` pack through `gh`, so log `gh` in to an account that can read it. Shepherd names any pack it skips on stderr.
+- **Severity**: a broken `refuse` or `escalate` rule prints as a finding with its rule id. A broken `note` rule prints marked `(not blocking)` and leaves the exit code alone.
 - **Model**: `SHEPHERD_MODEL`, else the model in the default branch's `.shepherd/config.yml`, with that provider's key. The reviewer's other settings, such as `guard` and `pricing`, come from the same file.
 - **What the model sees**: the diff, the names of files that call or test the code you changed, and any file in the repository that `.gitignore` doesn't exclude. If the diff adds a credential, Shepherd reports it and calls no model.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | No findings, or no change to review |
+| 0 | No findings, or no change to review. Shepherd still lists broken `note` rules, marked `(not blocking)` |
 | 1 | Findings, one per line on stdout. A risk the model couldn't rule out, diff it didn't read, or files that changed during the review count as findings |
 | 2 | The review could not run or ran out of time; stderr gives the reason, and the fix when the provider caused it |
 

@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import type { Anchored } from "./inline.ts";
-import type { PRFile } from "./policy.ts";
+import type { FetchPinned, PRFile } from "./policy.ts";
 
 /** The image automated headers open with: shepherd's face, the docs favicon. A branch URL, so every release shows the same one. */
 export const AUTOMATED_ICON = '<img src="https://raw.githubusercontent.com/jagreehal/shepherd/main/docs/public/favicon.png" alt="🤖" width="16" height="16">';
@@ -116,6 +116,28 @@ const Login = z.object({ login: z.string() });
 export const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 const MERGERS = new Set(["admin", "maintain", "write"]);
+
+// GitHub serves any commit in a fork network through the parent repository, so the commit must also be on the
+// pack repository's default branch: otherwise a pin could name a commit someone pushed to a fork.
+/** Reads packs pinned in other repositories through gh, run in `cwd`, so a private one needs a login or GH_TOKEN that can read it. */
+export const pinnedPacks = (cwd: string): FetchPinned => (owner, repo, file, sha) => {
+  const api = (...args: string[]) => execFileSync("gh", ["api", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() }).trim();
+
+  try {
+    const branch = api(`repos/${owner}/${repo}`, "--jq", ".default_branch");
+    const status = api(`repos/${owner}/${repo}/compare/${branch}...${sha}`, "--jq", ".status");
+
+    if (status !== "behind" && status !== "identical") {
+      console.error(`rule pack ${owner}/${repo}@${sha.slice(0, 7)}: that commit is not on ${branch}, so it is not trusted`);
+
+      return null;
+    }
+
+    return api("-H", "Accept: application/vnd.github.raw", `repos/${owner}/${repo}/contents/${file}?ref=${sha}`);
+  } catch {
+    return null;
+  }
+};
 
 /** A user's effective permission on the repository, team grants included. */
 export const permissionOf = (repo: string, login: string, cwd: string) => call(z.object({ permission: z.string() }), ["api", `repos/${repo}/collaborators/${login}/permission`], cwd).permission;

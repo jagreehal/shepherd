@@ -1,12 +1,15 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { failure, findings, localReview } from "./local-review.ts";
 
 const dirs: string[] = [];
+
+/** The policy `shepherd gate init` writes, indented under `review:`. */
+const strictPolicy = readFileSync(path.join(import.meta.dir, "../gate/templates/policy-strict.yml"), "utf8").split("\n").map((l) => (l ? `  ${l}` : l)).join("\n");
 
 afterAll(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
@@ -55,6 +58,80 @@ const repo = (): string => {
 };
 
 describe("local review", () => {
+  test("applies a lens committed at HEAD to the files it covers, as the gate's rule packs do, and leaves it out elsewhere", async () => {
+    const dir = repo();
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
+
+    mkdirSync(path.join(dir, ".shepherd", "lenses", "api"), { recursive: true });
+    mkdirSync(path.join(dir, "api"));
+    writeFileSync(path.join(dir, ".shepherd", "config.yml"), `lenses:\n  api:\n    skill: .shepherd/lenses/api\n    applies_to: ['api/**']\n    gate: note\nreview:\n${strictPolicy}`);
+    writeFileSync(path.join(dir, ".shepherd", "lenses", "api", "SKILL.md"), "---\nname: api\ndescription: api rules\n---\n\n## Review\n\n- **no-eval** [refuse]: Never call eval.\n- **short-handlers**: A handler fits on a screen.\n");
+    git("add", ".");
+    git("commit", "-qm", "lens");
+
+    writeFileSync(path.join(dir, "api", "a.ts"), "export const run = (s: string) => eval(s);\n");
+    const covered = new MockLanguageModelV4({ doGenerate: [submit(refusal)] });
+
+    await localReview(dir, { base: "HEAD", model: covered });
+    const sent = JSON.stringify(covered.doGenerateCalls[0]?.prompt);
+
+    expect(sent).toContain("rules:api, for api/a.ts");
+    expect(sent).toContain("REFUSE when the diff breaks one of these rules, and name the rule id.\\n- **no-eval** [refuse]: Never call eval.");
+    expect(sent).toContain("in notes when its pack says to note it");
+    expect(sent).toContain("Note each broken rule in notes with its id; a broken rule alone never changes the verdict.\\n- **short-handlers**: A handler fits on a screen.");
+
+    rmSync(path.join(dir, "api", "a.ts"));
+    writeFileSync(path.join(dir, "b.ts"), "export const b = 1;\n");
+    const elsewhere = new MockLanguageModelV4({ doGenerate: [submit(approval)] });
+
+    await localReview(dir, { base: "HEAD", model: elsewhere });
+    expect(JSON.stringify(elsewhere.doGenerateCalls[0]?.prompt)).not.toContain("Never call eval.");
+  });
+
+  test.each([["identical", true], ["diverged", false]])("pinned packs under review.rules and extends, with the commit %s to the default branch, apply: %p", async (status, applied) => {
+    const dir = repo();
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const bin = mkdtempSync(path.join(tmpdir(), "shepherd-fake-gh-"));
+
+    dirs.push(bin);
+    writeFileSync(
+      path.join(bin, "gh"),
+      `#!/bin/sh
+case "$*" in
+  *contents/org.yml?ref=${sha}*) printf 'lenses:\\n  inherited:\\n    skill: lenses/inherited\\n    gate: refuse\\n' ;;
+  *contents/lenses/inherited/SKILL.md?ref=${sha}*) printf '## Review\\n- **no-eval**: Never call eval.\\n' ;;
+  *contents/direct.md?ref=${sha}*) printf '## Review\\n- **no-exec**: Never call exec.\\n' ;;
+  *compare/main...${sha}*) echo ${status} ;;
+  "api repos/acme/policy --jq .default_branch") echo main ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    mkdirSync(path.join(dir, ".shepherd"));
+    writeFileSync(path.join(dir, ".shepherd", "config.yml"), `extends: ['github:acme/policy/org.yml@${sha}']\nreview:\n${strictPolicy}\n  rules:\n    direct:\n      skill: github:acme/policy/direct.md@${sha}\n`);
+    git("add", ".");
+    git("commit", "-qm", "pinned packs");
+    writeFileSync(path.join(dir, "a.ts"), "export const a = 1;\n");
+
+    const model = new MockLanguageModelV4({ doGenerate: [submit(approval)] });
+    const saved = process.env.PATH;
+
+    process.env.PATH = `${bin}:${saved}`;
+
+    try {
+      await localReview(dir, { base: "HEAD", model });
+    } finally {
+      process.env.PATH = saved;
+    }
+
+    const sent = JSON.stringify(model.doGenerateCalls[0]?.prompt);
+
+    expect(sent.includes("Never call exec.")).toBe(applied);
+    expect(sent.includes("Never call eval.")).toBe(applied);
+  });
+
   test("reviews the uncommitted change under the root and nearer REVIEW.md, skipping one under tests/, and lists its findings", async () => {
     const dir = repo();
     const model = new MockLanguageModelV4({ doGenerate: [submit(refusal)] });
@@ -192,9 +269,9 @@ describe("shepherd local review", () => {
       stderr: "pipe",
     });
 
-    const stderr = await new Response(child.stderr).text();
+    const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
 
-    return { code: await child.exited, stderr, ms: Date.now() - started };
+    return { code: await child.exited, stdout, stderr, ms: Date.now() - started };
   };
 
   const changed = () => {
@@ -204,6 +281,22 @@ describe("shepherd local review", () => {
 
     return dir;
   };
+
+  test.each([
+    ["alone exits 0", approval, 0, "no findings\n- no-long-handlers: a.ts:1 too long (not blocking)\n"],
+    ["beside a finding leaves the exit code to the finding", { ...refusal, standards: [] }, 1, `- ${refusal.issues[0]}\n- no-long-handlers: a.ts:1 too long (not blocking)\n`],
+  ] as const)("a broken note rule prints as not blocking, and %s", async (_, verdict, code, stdout) => {
+    const toolCall = { id: "1", type: "function", function: { name: "submit_verdict", arguments: JSON.stringify({ ...verdict, notes: ["no-long-handlers: a.ts:1 too long"] }) } };
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ id: "1", object: "chat.completion", created: 0, model: "m", choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [toolCall] } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }) });
+
+    try {
+      const r = await review(changed(), `${server.url}v1`, "15");
+
+      expect(r).toMatchObject({ code, stdout });
+    } finally {
+      await server.stop(true);
+    }
+  });
 
   test("a model that never answers ends at the time limit with exit 2 and what to do", async () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
