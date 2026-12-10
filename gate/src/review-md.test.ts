@@ -69,6 +69,38 @@ test("indented code and HTML blocks are literal; an indented line cannot interru
   expect(literalLines("> ```\n> quoted code\n> ```\n> quoted prose")).toEqual([true, true, true, false]);
 });
 
+test.each(["Flag raw <pre> output.", "Never put <script> tags in templates.", "Use `<!--` for comments.", "Avoid <!-- in rules.", "Avoid <!-- in rules.\n\nLater --> here."])("a tag or comment named in a sentence leaves the includes after it: %j", (sentence) => {
+  expect(expanded(`${sentence}\n\n@guide.md`, files({ "guide.md": "GUIDE" })).includes).toEqual(["guide.md"]);
+  expect(countedLinks(`${sentence}\n\n[a](./a.md)\n\n<!-- note --> \`x\``)).toBe(1);
+});
+
+test("a comment that starts mid-line hides the lines it covers in its paragraph", () => {
+  expect(literalLines("Rule <!-- one --> and <!-- two\n@guide.md\n-->\nprose")).toEqual([true, true, true, false]);
+  expect(literalLines("- <pre>\n  x\n  </pre>\nprose")).toEqual([true, true, true, false]);
+  expect(literalLines("<details><summary>E</summary><pre>\n@guide.md\n</pre></details>\nprose")).toEqual([true, true, true, false]);
+});
+
+test("indented code can follow a closed block directly", () => {
+  expect(literalLines("```\nx\n```\n    code\nprose")).toEqual([true, true, true, true, false]);
+  expect(literalLines("<pre>\nx\n</pre>\n    code\nprose")).toEqual([true, true, true, true, false]);
+});
+
+test("CRLF files read as LF ones do", () => {
+  const text = "```\r\n@guide.md\r\n[a](./a.md)\r\n```\r\n@guide.md\r\n";
+
+  expect(literalLines(text)).toEqual([true, true, true, true, false, false]);
+  expect(countedLinks(text)).toBe(0);
+  expect(expanded(text, files({ "guide.md": "GUIDE" })).text).toBe(`\`\`\`\r\n@guide.md\r\n[a](./a.md)\r\n\`\`\`\r\n${inc("guide.md", "GUIDE")}\n`);
+  expect(skillBody("---\r\nname: a\r\n---\r\nBody.\r\n")).toBe("Body.");
+});
+
+test("a stray backtick hides no link in another paragraph or list item", () => {
+  expect(countedLinks("a `stray\n\n[a](./a.md)\n\nb ` tick")).toBe(1);
+  expect(countedLinks("- a `stray\n- [a](./a.md)\n- b ` tick")).toBe(1);
+  expect(countedLinks("> a `stray\n>\n> [a](./a.md)\n>\n> b ` tick")).toBe(1);
+  expect(countedLinks("a `span\n[a](./a.md)` end")).toBe(0);
+});
+
 test("includes past REVIEW.md's limits are skipped whole and reported", () => {
   const nine = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`r${i}.md`, `rule ${i}`]));
   const many = expanded(Object.keys(nine).map((f) => `@${f}`).join("\n"), files(nine));
