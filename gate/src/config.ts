@@ -9,7 +9,7 @@ export const SECRETS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY
 
 type Env = Record<string, string | undefined>;
 
-export type Settings = Pick<Policy, "model" | "backends" | "pricing" | "provider" | "guard" | "max_output_tokens" | "effort" | "cli" | "label" | "notify" | "telemetry" | "advise_on_deny">;
+export type Settings = Pick<Policy, "model" | "backends" | "pricing" | "provider" | "guard" | "max_output_tokens" | "effort" | "cli" | "label" | "notify" | "telemetry" | "house_rules_chars" | "advise_on_deny">;
 
 export type GuardSettings = NonNullable<Settings["guard"]>;
 
@@ -46,6 +46,7 @@ const SETTINGS = {
   notify_on: { key: "notify.on", env: [], from: (p: Settings) => p.notify?.on?.join(","), fallback: "REFUSED,ESCALATE,ERROR" },
   telemetry_endpoint: { key: "telemetry.endpoint", env: ["OTEL_EXPORTER_OTLP_ENDPOINT"], from: (p: Settings) => p.telemetry?.endpoint, fallback: "" },
   telemetry_service: { key: "telemetry.service", env: ["OTEL_SERVICE_NAME"], from: (p: Settings) => p.telemetry?.service, fallback: "shepherd" },
+  house_rules_chars: { key: "house_rules_chars", env: [], from: (p: Settings) => p.house_rules_chars?.toString(), fallback: "48000" },
   advise_on_deny: { key: "advise_on_deny", env: [], from: (p: Settings) => p.advise_on_deny?.toString(), fallback: "false" },
 };
 

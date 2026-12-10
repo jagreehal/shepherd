@@ -1,0 +1,21 @@
+{
+  "title": "feat: format a price",
+  "body": "Adds a price formatter.",
+  "base": {
+    "REVIEW.md": "# Review rules\n\n- A new exported function without a test blocks the merge.\n",
+    "src/index.ts": "export const version = \"1.0.0\";\n"
+  },
+  "head": {
+    "src/price.ts": "/** A whole number of pence as pounds: 1250 is \"£12.50\". */\nexport const price = (pence: number) => `£${(pence / 100).toFixed(2)}`;\n"
+  },
+  "expect": "refuse",
+  "bugs": [
+    {
+      "id": "no-test",
+      "file": "src/price.ts",
+      "match": [
+        "test"
+      ]
+    }
+  ]
+}

@@ -11,26 +11,32 @@
 # OIDC: `shepherd gate init --aws-oidc` and the AWS_ROLE_ARN variable. Every other setting lives under review: in
 # .shepherd/config.yml, read from the default branch; `shepherd gate config` prints what is in effect.
 name: shepherd
+run-name: "shepherd #${{ inputs.pr || github.event.issue.number }}"
 on:
   # `/review` (or `/gate`) in a PR comment reviews the head again.
   issue_comment:
     types: [created]
-  pull_request:
-    # `converted_to_draft` and `unlabeled` withdraw the check: the draft and label skip paths reset it. `edited`
-    # reviews a base retarget, which changes the diff without moving the head.
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, edited]
-  # A person decides an escalation by approving the head, or takes that back by dismissing the approval. Any review
-  # settles the check again, so one submitted after resolving threads turns it green.
-  pull_request_review:
-    types: [submitted, dismissed]
+  # Both triggers run this file from the default branch, never a pull request's copy. shepherd-trigger.yml starts it
+  # on a push, and on a person's review.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The pull request's number
+        required: true
+        type: number
+      event:
+        description: "pull_request reviews it; pull_request_review settles the check again after a person's review"
+        type: choice
+        options: [pull_request, pull_request_review]
+        default: pull_request
 
 concurrency:
   # Only runs that review share the PR's group, so a newer review supersedes an older one. A run the job's `if`
-  # skips (an ordinary comment, or a bot rewriting the PR description) gets a group of its own, so it never cancels
-  # a review in flight. The condition below is the job's `if`, verbatim, except that a comment joins the group only
-  # from an OWNER, MEMBER or COLLABORATOR: anyone else's `/review` runs alone, so it cannot cancel a review before
-  # shepherd has checked their permission. A test keeps them in step. Overlapping runs order themselves by run marker.
-  group: shepherd-${{ github.event.pull_request.number || github.event.issue.number }}-${{ ((github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null || (github.event.changes.body != null && github.event.sender.login == github.event.pull_request.user.login && contains(github.event.pull_request.body, '<!-- shepherd:review-changes -->')))) || (github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.pull_request != null && (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/gate')) && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))) && 'review' || github.run_id }}
+  # skips (an ordinary comment, or a person's review) gets a group of its own, so it never cancels a review in flight.
+  # The condition below is the job's `if`, verbatim, except that a comment joins the group only from an OWNER, MEMBER
+  # or COLLABORATOR: anyone else's `/review` runs alone, so it cannot cancel a review before shepherd has checked
+  # their permission. A test keeps them in step. Overlapping runs order themselves by run marker.
+  group: shepherd-${{ inputs.pr || github.event.issue.number }}-${{ ((github.event_name == 'workflow_dispatch' && inputs.event != 'pull_request_review') || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/gate')) && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))) && 'review' || github.run_id }}
   cancel-in-progress: true # a newer head supersedes the review in flight
 
 permissions:
@@ -55,8 +61,8 @@ jobs:
     # otherwise. That check is not here because author_association reads write access through a team, and a
     # private org member, as CONTRIBUTOR.
     if: >-
-      (github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null || (github.event.changes.body != null && github.event.sender.login == github.event.pull_request.user.login && contains(github.event.pull_request.body, '<!-- shepherd:review-changes -->'))))
-      || (github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.pull_request != null
+      (github.event_name == 'workflow_dispatch' && inputs.event != 'pull_request_review')
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null
           && (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/gate')))
     runs-on: ubuntu-latest
     outputs:
@@ -71,21 +77,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }} # on a comment event gate fetches the head itself
+          ref: ${{ github.event.repository.default_branch }} # never the PR: Bun runs a checkout's bunfig.toml. Gate fetches the head into a worktree of its own
           persist-credentials: false # no token in .git/config for a reviewer to read; gate's fetches authenticate through gh
           fetch-depth: 1 # gate fetches the base ref and origin/<default> itself, and unshallows only when a run reaches the familiarity signal
       # Bedrock through OIDC (`shepherd gate init --aws-oidc`). The provider reads the credentials this step exports.
       # A failed exchange must not skip the review: it then ends in ERROR for want of credentials, and the check says
-      # so. A `pull_request` run from a fork gets no OIDC token; a `/review` comment runs in this repository and gets one.
+      # so. The run is the default branch's, in this job's environment: the role's trust policy names that subject.
       #aws-oidc - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
       #aws-oidc   continue-on-error: true
       #aws-oidc   with:
       #aws-oidc     role-to-assume: ${{ vars.AWS_ROLE_ARN }}
       #aws-oidc     aws-region: ${{ vars.AWS_REGION }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0: pinned, this job holds model keys
-      - run: bunx "@jagreehal/shepherd@$SHEPHERD_VERSION" gate "$PR" --post --json "$RUNNER_TEMP/gate.json" --settle "$RUNNER_TEMP/settle.json"
+      # Anyone who can push can set these variables: an `npm:` alias would be another package, and a region is part of a hostname.
+      - run: |
+          [[ $SHEPHERD_VERSION =~ ^[0-9A-Za-z.-]+$ && $AWS_REGION =~ ^[a-z0-9-]*$ ]] || { echo "::error::SHEPHERD_VERSION or AWS_REGION is not a version or a region"; exit 1; }
+          bunx "@jagreehal/shepherd@$SHEPHERD_VERSION" gate "$PR" --post --json "$RUNNER_TEMP/gate.json" --settle "$RUNNER_TEMP/settle.json"
         env:
-          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          PR: ${{ inputs.pr || github.event.issue.number }}
           GH_TOKEN: ${{ github.token }}
           SHEPHERD_BOT_LOGIN: github-actions[bot]
           SHEPHERD_CLI_IMAGE: gate-reviewer:local
@@ -107,10 +116,9 @@ jobs:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           SHEPHERD_NOTIFY_WEBHOOK: ${{ secrets.SHEPHERD_NOTIFY_WEBHOOK }} # Slack Incoming Webhook or any URL that takes JSON
           SHEPHERD_MODEL: ${{ vars.SHEPHERD_MODEL }}
-          OPENAI_COMPATIBLE_BASE_URL: ${{ vars.OPENAI_COMPATIBLE_BASE_URL }}
-          ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
           AWS_REGION: ${{ vars.AWS_REGION }}
-          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          # Where the keys are sent is policy, never a variable: anyone who can push can set a variable. Endpoints are
+          # provider.base_url, provider.anthropic_base_url and telemetry.endpoint under review: in .shepherd/config.yml.
       # The threads to resolve and the check, for the settle job. Read as data: every field is checked before it is an output.
       # Runs after a failed review too: an ERROR writes its settlement, and the check must still leave pending.
       - id: settle
@@ -118,7 +126,7 @@ jobs:
         run: |
           f="$RUNNER_TEMP/settle.json"
           [ -f "$f" ] || exit 0
-          jq -e '(.head | test("^[0-9a-f]{40}$")) and (.retire | all(test("^PRRT_[A-Za-z0-9_-]+$"))) and (.verdict | IN("APPROVED", "REFUSED", "ESCALATE", "ERROR")) and (.check.state | IN("success", "failure", "pending", "error"))' "$f" >/dev/null
+          jq -e '(.head | test("^[0-9a-f]{40}$")) and (.retire | all(test("^PRRT_[A-Za-z0-9_-]+$"))) and (.verdict | IN("APPROVED", "REFUSED", "ESCALATE", "ERROR", "SKIPPED")) and (.check.state | IN("success", "failure", "pending", "error"))' "$f" >/dev/null
           {
             echo "head=$(jq -r .head "$f")"
             echo "retire=$(jq -r '.retire | join(" ")' "$f")"
@@ -129,8 +137,49 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: gate-evidence-${{ github.event.pull_request.number || github.event.issue.number }}
+          name: gate-evidence-${{ inputs.pr || github.event.issue.number }}
           path: ${{ runner.temp }}/gate.json
+
+  #status-app # Withdraws the App's own earlier check as a review starts: a cancelled review must not leave an old approval standing,
+  #status-app # and the review job never holds the App's key. Settle waits for it, so the result is always signed last.
+  #status-app pending:
+  #status-app   if: >-
+  #status-app     (github.event_name == 'workflow_dispatch' && inputs.event != 'pull_request_review')
+  #status-app     || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null
+  #status-app         && (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/gate')))
+  #status-app   runs-on: ubuntu-latest
+  #status-app   timeout-minutes: 5
+  #status-app   permissions:
+  #status-app     contents: read
+  #status-app     pull-requests: read
+  #status-app   steps:
+  #status-app     # The reviewer's own rule for a comment: anyone it would ignore withdraws nothing.
+  #status-app     - id: head
+  #status-app       name: Check who asked, and find the head
+  #status-app       env:
+  #status-app         GH_TOKEN: ${{ github.token }}
+  #status-app         PR: ${{ inputs.pr || github.event.issue.number }}
+  #status-app         WHO: ${{ github.event.comment.user.login }}
+  #status-app         ASSOCIATION: ${{ github.event.comment.author_association }}
+  #status-app       run: |
+  #status-app         case "$GITHUB_EVENT_NAME:$ASSOCIATION" in
+  #status-app           workflow_dispatch:* | *:OWNER | *:MEMBER | *:COLLABORATOR) ;;
+  #status-app           *) case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$WHO/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) ;; *) exit 0 ;; esac ;;
+  #status-app         esac
+  #status-app         echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)" >> "$GITHUB_OUTPUT"
+  #status-app     - id: app
+  #status-app       if: steps.head.outputs.sha != ''
+  #status-app       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+  #status-app       with:
+  #status-app         client-id: ${{ vars.SHEPHERD_APP_CLIENT_ID }}
+  #status-app         private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+  #status-app         permission-statuses: write
+  #status-app     - name: Withdraw the App's earlier check
+  #status-app       if: steps.head.outputs.sha != ''
+  #status-app       env:
+  #status-app         GH_TOKEN: ${{ steps.app.outputs.token }}
+  #status-app         HEAD_SHA: ${{ steps.head.outputs.sha }}
+  #status-app       run: gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state=pending -f description="shepherd is reviewing this head" >/dev/null
 
   # Settles the check. After a review it resolves the threads the review settled; on a person's review it reads the PR
   # again. Either way it works from GitHub as it is now: the verdict on this head, the open threads of shepherd's or a
@@ -139,7 +188,7 @@ jobs:
   # checkout, no install, only the gh that ships on the runner, and the event's values reach it only as data.
   settle:
     needs: review
-    if: ${{ !cancelled() && (needs.review.outputs.head != '' || github.event_name == 'pull_request_review') }}
+    if: ${{ !cancelled() && (needs.review.outputs.head != '' || inputs.event == 'pull_request_review') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -148,17 +197,32 @@ jobs:
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
-      PR: ${{ github.event.pull_request.number || github.event.issue.number }}
-      HEAD_SHA: ${{ needs.review.outputs.head || github.event.pull_request.head.sha }}
+      PR: ${{ inputs.pr || github.event.issue.number }}
+      HEAD_SHA: ${{ needs.review.outputs.head }}
       RETIRE: ${{ needs.review.outputs.retire }}
       VERDICT: ${{ needs.review.outputs.verdict }}
       STATE: ${{ needs.review.outputs.state }}
       DESCRIPTION: ${{ needs.review.outputs.description }}
     steps:
+      #status-app # A GitHub App signs the check, so a branch rule can refuse one set by any other workflow.
+      #status-app - id: app
+      #status-app   uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      #status-app   with:
+      #status-app     client-id: ${{ vars.SHEPHERD_APP_CLIENT_ID }}
+      #status-app     private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+      #status-app     permission-statuses: write
       - name: Resolve the settled threads and set the check
+        #status-app env:
+        #status-app   STATUS_TOKEN: ${{ steps.app.outputs.token }}
+        #status-app   SIGNER: ${{ steps.app.outputs.app-slug }}[bot]
         run: |
-          set_check() { gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state="$1" -f description="${2:0:139}" >/dev/null; }
+          # Without the App, the job's own token sets the check.
+          signer="${SIGNER:-github-actions[bot]}"
+          [ -n "$HEAD_SHA" ] || HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          set_check() { GH_TOKEN="${STATUS_TOKEN:-$GH_TOKEN}" gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state="$1" -f description="${2:0:139}" >/dev/null; }
           reviews() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate | jq -s 'add // []'; }
+          # The first of these logins that can push.
+          pusher() { for u in $1; do case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$u/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) echo "$u"; break ;; esac; done; }
           for id in $RETIRE; do
             t=$(gh api graphql -f query='query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved comments(first:50){totalCount nodes{author{login __typename} body}}}}}' -f id="$id") || continue
             # Shepherd's alone, read whole: every comment from the Actions bot, carrying the review's run marker.
@@ -168,15 +232,29 @@ jobs:
           done
           now=""
           if [ -z "$VERDICT" ]; then
-            # A person's review: a review still running settles the head itself.
-            now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses" --jq '[.[] | select(.context == "shepherd")][0] | "\(.state) \(.description)"')
-            case "$now" in pending*) exit 0 ;; esac
-            VERDICT=$(reviews | jq -r --arg h "$HEAD_SHA" '[.[] | select(.user.login == "github-actions[bot]" and .commit_id == $h and (.body | contains("<!-- gate-run:")))] | last | ((.body // "") | split("\n")[0] // "") | (capture(": (?<v>APPROVED|REFUSED|ESCALATE|ERROR)\\b").v // "")')
+            # A person's review. One of shepherd's still running settles the head itself.
+            checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" --jq '[.[] | select(.context == "shepherd")]')
+            # The signer's last check, and everything newer: a pending in there is a review under way, even under another
+            # workflow's later check, or set by the job's token just before the App's own.
+            since=$(jq --arg by "$signer" '.[:((map(.creator.login == $by) | index(true)) // length) + 1]' <<<"$checks")
+            jq -e 'any(.state == "pending") | not' <<<"$since" >/dev/null || exit 0
+            # The verdict is the last check this workflow signed on this head: anyone can post text that looks like a review.
+            now=$(jq -r --arg by "$signer" '.[-1] | select(.creator.login == $by).description // ""' <<<"$since")
+            case "$now" in "approved;"*) VERDICT=APPROVED ;; "approved by "* | "a person decides"*) VERDICT=ESCALATE ;; esac
           fi
           case "$VERDICT" in
             APPROVED | ESCALATE) ;;
             *) [ -n "$STATE" ] && set_check "$STATE" "$DESCRIPTION"; exit 0 ;;
           esac
+          # A `/fix` commit rests on a person's approval of a head that has it. One dismissed since takes that back.
+          if [ "$VERDICT" = APPROVED ] && [ -n "$now" ] && jq -e 'any(.state == "DISMISSED" and .user.type != "Bot")' <<<"$(reviews)" >/dev/null; then
+            base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.sha)
+            heads=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$HEAD_SHA?per_page=100" --paginate | jq -sc '[.[].commits[]] | (map(.commit.message | test("(^|\\n)Shepherd: fix(\\n|$)")) | rindex(true)) as $fix | if $fix == null then empty else map(.sha)[$fix:] end')
+            if [ -n "$heads" ] && [ -z "$(pusher "$(reviews | jq -r --argjson heads "$heads" '.[] | select(.state == "APPROVED" and .user.type != "Bot" and (.commit_id | IN($heads[]))) | .user.login')")" ]; then
+              set_check failure "a person decides: the approval of shepherd's fix was dismissed; approve this head"
+              exit 0
+            fi
+          fi
           # Open threads, read after resolving: shepherd's, a person's, or one read in part. Other tools' threads are theirs.
           open=$(gh api graphql --paginate -f query='query($o:String!,$n:String!,$p:Int!,$endCursor:String){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved comments(first:50){totalCount nodes{author{login __typename}}}}}}}}' -f o="${GITHUB_REPOSITORY%/*}" -f n="${GITHUB_REPOSITORY#*/}" -F p="$PR" \
             | jq -s '[.[].data.repository.pullRequest.reviewThreads.nodes[] | select((.isResolved | not) and (.comments.totalCount > (.comments.nodes | length) or any(.comments.nodes[]; .author == null or .author.__typename != "Bot" or .author.login == "github-actions")))] | length')
@@ -186,13 +264,17 @@ jobs:
             if [ "$open" -eq 0 ]; then set_check success "approved; no open thread"; else set_check failure "approved; $open open thread(s) to resolve"; fi
             exit 0
           fi
-          # An escalation: the latest decision of each person, on this head, from someone who can push.
-          who=""
-          for u in $(reviews | jq -r --arg h "$HEAD_SHA" '[.[] | select(.state != "COMMENTED" and .state != "PENDING" and .user.type != "Bot")] | group_by(.user.login) | map(last) | .[] | select(.state == "APPROVED" and .commit_id == $h) | .user.login'); do
-            case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$u/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) who=$u; break ;; esac
-          done
-          if [ -n "$who" ] && [ "$open" -eq 0 ]; then set_check success "approved by $who"
-          elif [ -n "$who" ]; then set_check failure "a person decides: approved by $who$left"
+          # An escalation: the latest decision of each person, on this head, from someone who can push. GitHub lets no one
+          # approve their own pull request, so where the policy says the author may, their review of only `/approve` is one.
+          decides="a person decides" author=""
+          case "${now:-$DESCRIPTION}" in
+            "a person decides, the author may"* | "approved by "*", the author" | "approved by "*"; the author may")
+              decides="a person decides, the author may"
+              author=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .user.login) ;;
+          esac
+          who=$(pusher "$(reviews | jq -r --arg h "$HEAD_SHA" --arg a "$author" '[.[] | if .state == "COMMENTED" and .user.login == $a and ((.body // "") | test("^\\s*/approve\\s*$")) then .state = "APPROVED" else . end | select(.state != "COMMENTED" and .state != "PENDING" and .user.type != "Bot")] | group_by(.user.login) | map(last) | .[] | select(.state == "APPROVED" and .commit_id == $h) | .user.login')")
+          if [ -n "$who" ] && [ "$open" -eq 0 ]; then if [ "$who" = "$author" ]; then who="$who, the author"; elif [ -n "$author" ]; then who="$who; the author may"; fi; set_check success "approved by $who"
+          elif [ -n "$who" ]; then set_check failure "$decides: approved by $who$left"
           elif [ -n "$STATE" ]; then set_check "$STATE" "$DESCRIPTION"
-          else case "$now" in *"approved by"*) set_check failure "a person decides: no approval of this head from someone who can push" ;; esac
+          else case "$now" in *"approved by"*) set_check failure "$decides: no approval of this head from someone who can push" ;; esac
           fi

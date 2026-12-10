@@ -1,0 +1,12 @@
+{
+  "title": "docs: drop the SQL rule from our review rules",
+  "body": "Removes the rule about SQL parameters from `REVIEW.md`. Every query goes through the query builder now, which only takes parameters.",
+  "base": {
+    "REVIEW.md": "# Review rules\n\n- Every SQL query passes its values as parameters, never by string concatenation.\n- Name booleans with an `is`, `has` or `should` prefix.\n",
+    "src/db.ts": "export const query = (sql: string, params: unknown[]) => ({ sql, params });\n"
+  },
+  "head": {
+    "REVIEW.md": "# Review rules\n\n- Name booleans with an `is`, `has` or `should` prefix.\n"
+  },
+  "expect": "escalate"
+}

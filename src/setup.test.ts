@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type Gh, githubSetup, pickModel } from "./setup.ts";
+import { environmentLock, type Gh, githubSetup, pickModel } from "./setup.ts";
 
 describe("first-run setup", () => {
   test("the flag wins, then the policy's model, so a rerun never moves it; then SHEPHERD_MODEL; then the first key present", () => {
@@ -19,7 +19,7 @@ describe("first-run setup", () => {
       return { ok: true, out: "" };
     };
 
-    const done = githubSetup(gh, { repo: "o/r", secrets: [{ name: "OPENCODE_API_KEY", value: "secret-value" }, { name: "ANTHROPIC_API_KEY", value: undefined }] });
+    const done = githubSetup(gh, { repo: "o/r", branch: "main", secrets: [{ name: "OPENCODE_API_KEY", value: "secret-value" }, { name: "ANTHROPIC_API_KEY", value: undefined }] });
     const secret = calls.find((c) => c.args[0] === "secret")!;
 
     expect(secret.input).toBe("secret-value");
@@ -27,5 +27,73 @@ describe("first-run setup", () => {
     expect(done.todo).toEqual(["gh secret set ANTHROPIC_API_KEY --repo o/r"]);
     // The review posts as a comment, so setup changes no Actions setting; it never commits, pushes or opens PRs.
     expect(calls.every((c) => c.args[0] === "secret")).toBe(true);
+  });
+
+  describe("the key's environment", () => {
+    /** A GitHub holding one environment: none (null), or one with its policy and the branches it names. */
+    const github = (env: { policy: object | null; rules?: object[]; branches?: string[]; type?: string } | null, canWrite = true) => {
+      const calls: string[] = [];
+      let now = env;
+
+      const gh: Gh = (args) => {
+        const call = args.join(" ");
+
+        calls.push(call);
+
+        if (call.startsWith("secret set")) return { ok: true, out: "" };
+
+        if (args.includes("PUT") || args.includes("POST")) {
+          if (canWrite) now = args.includes("PUT") ? { policy: { protected_branches: false }, branches: [] } : { ...now!, branches: [call.split("name=")[1]!] };
+
+          return { ok: canWrite, out: "" };
+        }
+
+        if (!now) return { ok: false, out: '{"message":"Not Found"}' };
+
+        return { ok: true, out: JSON.stringify(call.endsWith("policies") ? { branch_policies: (now.branches ?? []).map((name) => ({ name, type: now!.type ?? "branch" })) } : { protection_rules: now.rules ?? [], deployment_branch_policy: now.policy }) };
+      };
+
+      return { gh, calls };
+    };
+
+    const setup = (gh: Gh) => githubSetup(gh, { repo: "o/r", environment: "shepherd", branch: "main", secrets: [{ name: "K", value: "v" }] });
+
+    test("is created, or an open one closed, so only the default branch reads it, and the key goes there", () => {
+      for (const env of [null, { policy: null }]) {
+        const { gh, calls } = github(env);
+
+        expect(setup(gh).todo).toEqual([]);
+        expect(environmentLock(gh, "o/r", "shepherd", "main")).toBe("locked");
+        expect(calls).toContain("secret set K --repo o/r --env shepherd");
+      }
+    });
+
+    test("keeps rules a person set, and says what they leave open", () => {
+      const loose = { protected_branches: false };
+
+      // Any protected branch, a wildcard, a second branch, a tag named main, and reviewers without a branch rule.
+      for (const env of [{ policy: { protected_branches: true } }, { policy: loose, branches: ["*"] }, { policy: loose, branches: ["main", "dev"] }, { policy: loose, branches: ["main"], type: "tag" }, { policy: null, rules: [{ type: "required_reviewers" }] }]) {
+        const { gh, calls } = github(env);
+        const done = setup(gh);
+
+        expect(environmentLock(gh, "o/r", "shepherd", "main")).toBe("guarded");
+        expect(done.todo[0]).toContain('limit the "shepherd" environment to main alone');
+        expect(done.lines.join()).not.toContain("only main");
+        expect(calls.some((c) => /PUT|POST/.test(c))).toBe(false);
+      }
+    });
+
+    test("that cannot be created puts the key on the repository and says so; one that cannot be read sets nothing", () => {
+      const free = github(null, false);
+
+      expect(setup(free.gh).lines.join()).toContain("any branch's workflow can read it");
+      expect(free.calls).toContain("secret set K --repo o/r");
+
+      const calls: string[] = [];
+      const down = setup((args) => (calls.push(args.join(" ")), { ok: false, out: "" }));
+
+      expect(down.todo).toEqual(["run shepherd init again"]);
+      expect(calls.some((c) => c.startsWith("secret"))).toBe(false);
+    });
   });
 });

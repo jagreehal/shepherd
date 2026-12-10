@@ -2,9 +2,13 @@
 
 <p align="center"><img src="assets/shepherd.jpg" alt="Shepherd: a shepherd with a crook herding code-bracket sheep" width="480"></p>
 
-Shepherd reviews every PR in GitHub Actions and posts one review per push, with a verdict and one inline comment per finding. The model reads the code and holds no token; shepherd's own process posts the review and sets the `shepherd` commit status. A person approves and merges.
+**AI code review that runs in your own GitHub Actions, with your own model key.**
 
-On your own machine, Shepherd's skills in your coding agent review your change before you open a PR, fix findings and repair CI under your team's policy. They leave human decisions for you.
+- **Reviews every PR**: one review per push, with a verdict and an inline comment for each finding.
+- **Checks your fixes**: a thread resolves once the code shows its finding is fixed.
+- **Follows your team's rules**: read from the default branch, so a PR can't change the rules it's reviewed against.
+- **Works before the PR too**: skills in your coding agent review your change and, if you allow it, fix findings and repair CI.
+- **Leaves the decision to you**: the model only reads code and holds no GitHub token. A person approves and merges.
 
 ## Set it up
 
@@ -14,7 +18,7 @@ In your repository, with Bun and an authenticated GitHub CLI, and a model key in
 bunx @jagreehal/shepherd init
 ```
 
-That picks the model from your key, writes `.github/workflows/shepherd.yml` and `.shepherd/config.yml`, and sets the key as an Actions secret. Commit the files, merge, and every PR gets a review and a verdict. Pick the model yourself with `--model provider/model` (`opencode-go/…`, `anthropic/…`, `openai/…`, `openrouter/…`, `amazon-bedrock/…`).
+That picks the model from your key, writes two workflow files and `.shepherd/config.yml`, and stores the key in a GitHub environment that only your default branch can use. Commit the files, merge, and every PR gets a review and a verdict. Pick the model yourself with `--model provider/model` (`opencode-go/…`, `anthropic/…`, `openai/…`, `openrouter/…`, `amazon-bedrock/…`).
 
 Once merged, `shepherd doctor` checks the setup. On any PR:
 
@@ -31,6 +35,7 @@ Your team's rules live in `.shepherd/config.yml` and the lenses it names. Shephe
 
 | I want to… | Edit |
 | --- | --- |
+| Change what blocks a merge, or when a person decides | `REVIEW.md` on the default branch |
 | Add my team's review rules | `.shepherd/lenses/<name>/SKILL.md`, made by `shepherd lens new <name>` |
 | Run those rules only on some directories | The lens's `applies_to` in `.shepherd/config.yml` |
 | Choose what the local skills may change | `fixes.mode` in `.shepherd/config.yml` |
@@ -54,11 +59,11 @@ shepherd preview --working-tree              # the plan for your current change
 
 ## Choose what the local agent may change
 
-`fixes.mode` governs the skills you run in your coding agent. The review in GitHub Actions changes no code.
+`fixes.mode` governs the skills you run in your coding agent. The review in GitHub Actions changes no code; under `push`, you can also install a workflow that [fixes findings when you comment `/fix`](docs/src/content/docs/integrations/github-actions.md#fix-findings-from-a-comment).
 
 | Mode | Result |
 | --- | --- |
-| `suggest` | Findings posted; no code edits |
+| `suggest` (default) | Findings posted; no code edits |
 | `local` | Fixes left in your working tree; you commit and push |
 | `push` | Fixes committed and pushed under the skill rules |
 

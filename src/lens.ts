@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import path from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
+import { brokenRules, PACK_CHARS, packRules } from "../gate/src/policy.ts";
 import { type Config, ConfigSchema, type Lens, LensSchema, lensCache, ModelId, SEVERITIES, TEAM_FILES } from "./config.ts";
 
 type Severity = (typeof SEVERITIES)[number];
@@ -235,6 +236,9 @@ export function lensProblems(lens: Lens, home: string, repoRoot: string): string
   const ids = rules.map((r) => r.id);
 
   if (ids.length === 0) problems.push(`${file}: "## Review" has no rules; write each as "- **<id>**: <rule>", the id lowercase with dashes`);
+  else for (const { id, line } of brokenRules(text)) if (keepsRule(lens, id)) problems.push(`${file}:${line}: "${id}" is not read as a rule; write it as "- **<id>**: <rule>" or "- **<id>** [refuse|escalate|note]: <rule>"`);
+
+  if ((packRules(text) ?? []).reduce((n, r) => n + (keepsRule(lens, r.id) ? r.text.length + 1 : 0), 0) > PACK_CHARS) problems.push(`${file}: its rules pass ${PACK_CHARS} characters, the most the review in CI reads from one lens: split it`);
 
   for (const id of new Set(ids.filter((id, i) => ids.indexOf(id) !== i))) problems.push(`${file}: rule id "${id}" is used more than once`);
 

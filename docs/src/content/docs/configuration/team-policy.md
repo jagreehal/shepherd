@@ -57,7 +57,7 @@ checks:                     # swarm runs exactly these; ci-repair and incident u
   types: { command: bun run typecheck }
 
 fixes:
-  mode: local               # suggest: change nothing | local: fix, never commit | push (default)
+  mode: local               # suggest (default): change nothing | local: fix, never commit | push
 
 escalate:
   paths: ["migrations/**", "src/public-api/**"]

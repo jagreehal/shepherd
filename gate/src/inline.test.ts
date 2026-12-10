@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { inert } from "./reviewer.ts";
-import { anchoredIssues, commentableLines, inlineBody, issueAnchor, lineComments, reviewFileStandards } from "./inline.ts";
+import { inert, VerdictSchema } from "./reviewer.ts";
+import { anchoredIssues, checkWaived, commentableLines, inlineBody, issueAnchor, lineComments, reviewFileStandards } from "./inline.ts";
 
 const diff = [
   "diff --git a/src/a.ts b/src/a.ts",
@@ -123,4 +123,26 @@ test("a standard posts only when its source is an applied REVIEW.md or include g
   expect(keeps("ui/REVIEW.md", "api/a.ts:2 x.", [rule("ui/REVIEW.md")])).toBe(false);
   // Without a location there is no line to post on.
   expect(keeps("REVIEW.md", "No casts.", [rule("REVIEW.md")])).toBe(false);
+});
+
+test("a waived finding needs a REVIEW.md rule that governs its file; any other blocks, and its approval goes to a person", () => {
+  const rule = (file: string, includes: string[] = []) => ({ file, text: "rules", linked: false, includes });
+  const rules = [rule("REVIEW.md", ["review-security.md", ".claude/skills/api/SKILL.md"]), rule("ui/REVIEW.md"), rule("AGENTS.md")];
+
+  const check = (source: string, finding: string, verdict: "APPROVE" | "REFUSE" = "APPROVE") => checkWaived({ verdict, llm: VerdictSchema.parse({ verdict, reasoning: "Fine.", risk: "low", issues: [], waived: [{ source, finding }], next_steps: "", change_summary: "" }) }, rules);
+
+  for (const [source, finding] of [["REVIEW.md", "scripts/a.ts:3 empty input."], ["review-security.md", "src/a.ts:3 x."], ["ui/REVIEW.md", "ui/a.ts:3 x."], ["REVIEW.md", "No description."]] as const) {
+    const kept = check(source, finding);
+
+    expect([kept.verdict, kept.llm.waived.length, kept.llm.issues]).toEqual(["APPROVE", 1, []]);
+  }
+
+  // Another directory's file, a file the review never read, a skill's text, another house rule, and a nested file for a finding on no file.
+  for (const [source, finding] of [["ui/REVIEW.md", "api/a.ts:3 x."], ["api/REVIEW.md", "api/a.ts:3 x."], [".claude/skills/api/SKILL.md", "src/a.ts:3 x."], ["AGENTS.md", "src/a.ts:3 x."], ["ui/REVIEW.md", "No description."]] as const) {
+    const held = check(source, finding);
+
+    expect([held.verdict, held.llm.waived, held.llm.issues]).toEqual(["ESCALATE", [], [finding]]);
+    expect(held.llm.reasoning).toContain("no REVIEW.md rule here covers");
+    expect(check(source, finding, "REFUSE")).toMatchObject({ verdict: "REFUSE", llm: { waived: [], issues: [finding] } });
+  }
 });

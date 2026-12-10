@@ -19,7 +19,7 @@ Each provider reads its key from its usual variable. Find your model's prefix in
 | `openrouter/` | `OPENROUTER_API_KEY` |
 | `deepseek/`, `groq/`, `mistral/` | `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY` |
 | `amazon-bedrock/` (or `bedrock/`) | `AWS_BEARER_TOKEN_BEDROCK`, plus `AWS_REGION`; or OIDC with `AWS_ROLE_ARN` |
-| `openai-compatible/` | `OPENAI_COMPATIBLE_API_KEY`, plus `OPENAI_COMPATIBLE_BASE_URL` |
+| `openai-compatible/` | `OPENAI_COMPATIBLE_API_KEY`, plus `provider.base_url` under `review:` in `.shepherd/config.yml` |
 | `gateway/` | `AI_GATEWAY_API_KEY` |
 
 ## Where other settings live
@@ -32,7 +32,7 @@ The workflow passes these to the review step. The job's own `github.token` is th
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| Provider key | Secret | See the table above. Store it in the environment `shepherd workflows --environment <name>` names, so only the review job reads it |
+| Provider key | Secret | See the table above. Store it in the workflow's GitHub environment, `shepherd` unless you named another, so only the review reads it |
 | `SHEPHERD_MODEL` | Variable | Optional `provider/model` or tier name, over the config file |
 | `SHEPHERD_VERSION` | Variable | Optional CLI version, over the pin in the workflow |
 | `AWS_REGION` | Variable | The Bedrock region |
@@ -41,12 +41,12 @@ The workflow passes these to the review step. The job's own `github.token` is th
 | `CLAUDE_CODE_OAUTH_TOKEN` | Secret | Runs the review through the Claude Code CLI on a Claude plan (`backends: [claude]` under `review:`) |
 | `CODEX_API_KEY` | Secret | Runs the review through the Codex CLI (`backends: [codex]`) |
 | `TYPESAFE_API_KEY` | Secret | Adds advisory risk probabilities to the review's evidence; never changes a verdict |
-| `ANTHROPIC_BASE_URL` | Variable | Sends Anthropic calls through a proxy |
+| `SHEPHERD_APP_CLIENT_ID`, `SHEPHERD_APP_PRIVATE_KEY` | Variable, secret | The GitHub App that [signs the status](/shepherd/integrations/github-actions/#sign-the-status-with-a-github-app), with `--status-app`, and [pushes `/fix` commits](/shepherd/integrations/github-actions/#fix-findings-from-a-comment), with `--ci-fix` |
 | `GH_TOKEN` | Step environment | The job's `github.token`, used by `gh` |
 
 ### Pin the CLI version
 
-`shepherd workflows` pins `SHEPHERD_VERSION` in the workflow to the version that wrote it, as `${{ vars.SHEPHERD_VERSION || '<version>' }}`. A `SHEPHERD_VERSION` repository variable overrides the pin, so a bump needs no workflow edit. Only people who can change repository settings can set it.
+`shepherd workflows` pins `SHEPHERD_VERSION` in the workflow to the version that wrote it, as `${{ vars.SHEPHERD_VERSION || '<version>' }}`. A `SHEPHERD_VERSION` repository variable overrides the pin, so a bump needs no workflow edit. Anyone who can push can set that variable, and the workflow accepts only a version of Shepherd's own package.
 
 ### Read private organisation packs
 
@@ -58,7 +58,7 @@ Set these to export traces. Look up each name in the first column:
 
 | Name | Purpose |
 | --- | --- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Collector endpoint; without it, a flush clears the record without exporting |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Collector endpoint for local runs; without it, a flush clears the record without exporting. The review in CI reads `telemetry.endpoint` under `review:` instead |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Secret collector headers, when your collector needs authentication |
 | `OTEL_SERVICE_NAME` | Trace service name; default `shepherd` |
 | `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_SERVER_URL` | Runner-supplied run context and pull request URLs |

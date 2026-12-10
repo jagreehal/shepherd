@@ -62,6 +62,9 @@ export function prStatus(f: PrFacts): PrStatus {
   // What is running now comes first: a pending status only says shepherd is not done, not what it waits on.
   if (running.some((r) => isGateRun(r.name))) return at("reviewing", "wait: shepherd is reviewing");
 
+  // A review runs from the default branch, so its run is not listed on this head: its pending check says it is under way.
+  if (f.shepherd?.state === "pending" && f.shepherd.description.startsWith("shepherd is reviewing")) return at("reviewing", "wait: shepherd is reviewing");
+
   if (running.length) return at("waiting for CI", `wait: ${running.map((r) => r.name).join(", ")} running`);
 
   // Then every current blocker, so an older success never reads as ready over a newer failure.

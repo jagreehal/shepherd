@@ -8,7 +8,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { CONFIG_FILE, hasReview, parsePolicy, shepherdModel, brand, describedSecrets, enableAwsOidc, installWorkflow, useLocalPolicy, workflowChoices } from "./policy.ts";
 import { band, computeFamiliarity, ensureFullHistory, formatFamiliarity, parseDiff, type AuthorFamiliarity, type FamiliarityPolicy } from "./familiarity.ts";
-import { AUTOMATED_HEADER, callTimeout, checkFor, planThreads, type Thread, effectiveAssociation, isOurs, lastReviewed, postVerdict, refusedRounds, retrying, reviewPayload, sameRepoIssues, scrub, scrubJson, sweepTargets, transientGh, transientReviewError, withBudget, type PR, type ReviewRecord } from "./github.ts";
+import { AUTOMATED_HEADER, callTimeout, checkFor, effectiveAssociation, isOurs, lastReviewed, postVerdict, refusedRounds, retrying, reviewPayload, sameRepoIssues, scrub, scrubJson, sweepTargets, transientGh, transientReviewError, withBudget, type PR, type ReviewRecord } from "./github.ts";
 import {
   PolicySchema,
   addedSecrets,
@@ -37,6 +37,7 @@ import {
   suppressionFlags,
   telemetryLeaks,
   testMarkerFlags,
+  deletedTests,
   weakenedTests,
   incidentFlags,
   tier,
@@ -236,13 +237,18 @@ src/auth/**  @org/security @bob
 });
 
 test("second opinion: only on non-trivial approvals; disagreement escalates with both reasonings", () => {
-  const ok = (risk: LLMVerdict["risk"]): LLMVerdict => ({ verdict: "APPROVE", reasoning: "fine.", risk, issues: [], notes: [], standards: [], next_steps: "", change_summary: "Renames a private helper.", safe_because: null });
+  const ok = (risk: LLMVerdict["risk"]): LLMVerdict => ({ verdict: "APPROVE", reasoning: "fine.", risk, issues: [], notes: [], standards: [], waived: [], threads: [], next_steps: "", change_summary: "Renames a private helper.", safe_because: null });
   expect(secondOpinionNeeded(ok("low"), false)).toBe(false);
   expect(secondOpinionNeeded(ok("low"), true)).toBe(true); // a scrutiny/title/manifest flag makes it worth a second look
   expect(secondOpinionNeeded(ok("medium"), false)).toBe(true);
   expect(secondOpinionNeeded({ ...ok("high"), verdict: "REFUSE" }, true)).toBe(false); // already human-bound
   expect(combine("claude", ok("medium"), { backend: "codex", ...ok("low") })).toEqual({ verdict: "APPROVE", llm: ok("medium") });
-  const dissent = combine("claude", ok("medium"), { backend: "codex", verdict: "REFUSE", reasoning: "Breaks retries.", risk: "high", issues: ["retry loop drops the last attempt"], notes: ["retries are untested"], standards: [], next_steps: "Ask @bob.", change_summary: "", safe_because: null });
+
+  const waived = [{ source: "REVIEW.md", finding: "scripts/a.ts:1 empty input." }];
+
+  expect(combine("claude", ok("medium"), { backend: "codex", ...ok("low"), waived }).llm.waived).toEqual(waived); // what either reviewer let through is shown
+  expect(combine("claude", ok("medium"), { backend: "codex", ...ok("high"), waived })).toMatchObject({ verdict: "ESCALATE", llm: { waived } });
+  const dissent = combine("claude", ok("medium"), { backend: "codex", verdict: "REFUSE", reasoning: "Breaks retries.", risk: "high", issues: ["retry loop drops the last attempt"], notes: ["retries are untested"], standards: [], waived: [], threads: [], next_steps: "Ask @bob.", change_summary: "", safe_because: null });
   expect(dissent.verdict).toBe("ESCALATE");
   expect(dissent.llm.reasoning).toBe("Reviewers disagree. claude: fine. codex: Breaks retries.");
   expect(dissent.llm.issues).toEqual(["codex: retry loop drops the last attempt"]);
@@ -252,7 +258,7 @@ test("second opinion: only on non-trivial approvals; disagreement escalates with
 });
 
 test("a high-risk approval escalates unless the fact it rests on was checked", () => {
-  const approve = (risk: LLMVerdict["risk"], safe_because: LLMVerdict["safe_because"]): LLMVerdict => ({ verdict: "APPROVE", reasoning: "Fine.", risk, issues: [], notes: [], standards: [], next_steps: "", change_summary: "Renames a private helper.", safe_because });
+  const approve = (risk: LLMVerdict["risk"], safe_because: LLMVerdict["safe_because"]): LLMVerdict => ({ verdict: "APPROVE", reasoning: "Fine.", risk, issues: [], notes: [], standards: [], waived: [], threads: [], next_steps: "", change_summary: "Renames a private helper.", safe_because });
   const alone = (llm: LLMVerdict) => assured({ verdict: llm.verdict, llm });
   const cited = { fact: "the only caller validates the id", evidence: "cited" } as const;
   expect(alone(approve("high", cited)).verdict).toBe("APPROVE");
@@ -274,7 +280,7 @@ test("a high-risk approval escalates unless the fact it rests on was checked", (
 });
 
 test("advise_on_deny: the model's findings ride along on a denial, and even its approval is only advice", () => {
-  const advice: LLMVerdict = { verdict: "APPROVE", reasoning: "Looks fine to me.", risk: "low", issues: ["login no longer returns after the 401"], notes: ["no test covers it"], standards: [], next_steps: "", change_summary: "", safe_because: null };
+  const advice: LLMVerdict = { verdict: "APPROVE", reasoning: "Looks fine to me.", risk: "low", issues: ["login no longer returns after the 401"], notes: ["no test covers it"], standards: [], waived: [], threads: [], next_steps: "", change_summary: "", safe_because: null };
   const out = withAdvice("touches auth (src/auth.ts).", advice);
 
   expect(out).toStartWith("touches auth (src/auth.ts).");
@@ -287,7 +293,7 @@ test("advise_on_deny: the model's findings ride along on a denial, and even its 
 });
 
 test("a verdict is found in a model's narration, a code fence or stray braces; a reply without one says so", () => {
-  const verdict = { verdict: "REFUSE", reasoning: "Drops the return.", risk: "high", issues: ["x"], notes: [], standards: [], next_steps: "Fix it.", change_summary: "c", safe_because: null };
+  const verdict = { verdict: "REFUSE", reasoning: "Drops the return.", risk: "high", issues: ["x"], notes: [], standards: [], waived: [], threads: [], next_steps: "Fix it.", change_summary: "c", safe_because: null };
   // GLM 4.7 Flash, recorded: it ends a turn narrating, braces and all, and only then gives the JSON.
   const glm = `Now I understand the code flow. Let me verify the claim {in tier()} by tracing the logic:\n\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\`\nDone {ok}.`;
 
@@ -392,7 +398,7 @@ test("addedSecrets scans an added line whose content starts with ++", () => {
   expect(addedSecrets(diff)).toEqual(["notes/keys.txt: AWS access key"]);
 });
 
-test("weakenedTests names deleted test files and skip markers added to tests", () => {
+test("weakenedTests names tests renamed out of the suite and skip markers added to tests, deletedTests the files deleted", () => {
   const diff = [
     ...fileDiff("src/a.test.ts", "+test.skip('retries', () => {});", "+describe.only('x', () => {});", "-it.skip('was skipped', () => {});"),
     ...fileDiff("tests/test_b.py", "+@pytest.mark.xfail", "+    self.skipTest('flaky')"),
@@ -404,7 +410,8 @@ test("weakenedTests names deleted test files and skip markers added to tests", (
 
   const files = [f("src/a.test.ts"), { filename: "src/old.test.ts", additions: 0, deletions: 40, status: "removed" }, { filename: "src/gone.ts", additions: 0, deletions: 9, status: "removed" }, { filename: "src/moved.ts", previousFilename: "src/moved.test.ts", additions: 0, deletions: 0, status: "renamed" }];
 
-  expect(weakenedTests(files, diff)).toEqual(["src/old.test.ts: deleted", "src/moved.test.ts: deleted", "src/a.test.ts: .skip", "src/a.test.ts: .only", "tests/test_b.py: mark.xfail", "tests/test_b.py: skiptest(", "pkg/c_test.go: t.skip(", "src/parse.rs: #[ignore"]);
+  expect(deletedTests(files)).toEqual(["src/old.test.ts"]);
+  expect(weakenedTests(files, diff)).toEqual(["src/moved.test.ts: renamed out of the suite", "src/a.test.ts: .skip", "src/a.test.ts: .only", "tests/test_b.py: mark.xfail", "tests/test_b.py: skiptest(", "pkg/c_test.go: t.skip(", "src/parse.rs: #[ignore"]);
 
   expect(weakenedTests([f("src/a.test.ts")], fileDiff("src/a.test.ts", "+test('new', () => {});").join("\n"))).toEqual([]);
 });
@@ -423,7 +430,7 @@ test("weakenedTests counts a rename that leaves the runner's file pattern as a d
 
   expect(
     weakenedTests([moved("tests/a.test.ts", "tests/a.test.ts.bak"), moved("tests/b.test.ts", "tests/b.ts"), moved("src/test/FooTest.java", "src/test/FooTest.java.off"), moved("tests/c.test.ts", "tests/unit/c.test.ts"), moved("tests/helpers.ts", "tests/helpers.test.ts"), moved("src/test/java/BarTest.java", "src/test/java/Bar.java"), moved("src/test/kotlin/BazSpec.kt", "src/test/kotlin/BazIT.kt"), moved("tests/d.test.ts", "tests/d.test.tsx")], ""),
-  ).toEqual(["tests/a.test.ts: deleted", "tests/b.test.ts: deleted", "src/test/FooTest.java: deleted", "src/test/java/BarTest.java: deleted"]);
+  ).toEqual(["tests/a.test.ts", "tests/b.test.ts", "src/test/FooTest.java", "src/test/java/BarTest.java"].map((p) => `${p}: renamed out of the suite`));
 });
 
 test("weakenedTests catches parameterized skip and only", () => {
@@ -551,10 +558,14 @@ test("the telemetry gate denies on its own, before the model", () => {
   expect(gates({ ...ready, files: [f("src/a.ts")], diff: fileDiff("src/a.ts", "+log.info({ orderId });").join("\n") }).gates.find((g) => g.gate === "telemetry")?.passed).toBe(true);
 });
 
-test("the tests gate denies on its own, before the model", () => {
-  const r = gates({ ...ready, files: [{ filename: "src/old.test.ts", additions: 0, deletions: 40, status: "removed" }] });
+test("a deleted test goes to a person before the model, and one skipped or renamed away beside it is still refused", () => {
+  const old: PRFile = { filename: "src/old.test.ts", additions: 0, deletions: 40, status: "removed" };
+  const failed = (files: PRFile[], diff = "") => gates({ ...ready, files, diff }).gates.filter((g) => !g.passed);
 
-  expect(r.gates.find((g) => g.gate === "tests")).toEqual({ gate: "tests", passed: false, message: "tests weakened: src/old.test.ts: deleted" });
+  expect(failed([old])).toEqual([{ gate: "deleted-tests", passed: false, message: "tests deleted: src/old.test.ts" }]);
+  expect(denial(failed([old])).verdict).toBe("ESCALATE");
+  expect(denial(failed([old, f("src/a.test.ts")], fileDiff("src/a.test.ts", "+test.skip('x', () => {});").join("\n"))).verdict).toBe("REFUSED");
+  expect(denial(failed([{ filename: "src/b.ts", previousFilename: "src/b.test.ts", additions: 0, deletions: 0, status: "renamed" }])).verdict).toBe("REFUSED");
 });
 
 test("suppressionFlags names suppression comments on added lines only", () => {
@@ -820,7 +831,7 @@ describe("familiarity prompt ratchet", () => {
     expect(diffSectionPath('diff --git "a/x\\ty" "b/z"\n--- "a/x\\ty"\n+++ /dev/null\n')).toBe("x\ty");
     expect(diffSectionPath("diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\t\n")).toBe("new");
     // Each of them, unread, holds the approval back.
-    const llm: LLMVerdict = { verdict: "APPROVE", reasoning: "fine.", risk: "low", issues: [], notes: [], standards: [], next_steps: "", change_summary: "", safe_because: null };
+    const llm: LLMVerdict = { verdict: "APPROVE", reasoning: "fine.", risk: "low", issues: [], notes: [], standards: [], waived: [], threads: [], next_steps: "", change_summary: "", safe_because: null };
     const held = readAll({ verdict: "APPROVE", llm }, cut, [{ ...llm, unread: [{ path: "__proto__", lines: "1-2 of 2" }] }]);
 
     expect(held.verdict).toBe("ESCALATE");
@@ -829,7 +840,7 @@ describe("familiarity prompt ratchet", () => {
 
   test("an approval over a cut diff stands only when every approver read each omitted file whole", () => {
     const cut = { first: "a.ts", more: 1, shown: 0, omitted: new Map([["a.ts", "x"], ["b.ts", "y"]]) };
-    const llm: LLMVerdict = { verdict: "APPROVE", reasoning: "fine.", risk: "low", issues: [], notes: [], standards: [], next_steps: "", change_summary: "", safe_because: null };
+    const llm: LLMVerdict = { verdict: "APPROVE", reasoning: "fine.", risk: "low", issues: [], notes: [], standards: [], waived: [], threads: [], next_steps: "", change_summary: "", safe_because: null };
     const approve = { verdict: "APPROVE" as const, llm };
 
     expect(readAll(approve, cut, [{ ...llm, unread: [] }])).toBe(approve);
@@ -1295,30 +1306,30 @@ describe("workflow template", () => {
     expect(wf.concurrency["cancel-in-progress"]).toBe(true);
   });
 
-  test("a body edit reviews only when the author edits shepherd's review-changes disclosure", () => {
-    const wf = parseYaml(readFileSync(path.resolve(import.meta.dir, "../../templates/shepherd.yml"), "utf8"));
-    const reviews = z.string().parse(wf.jobs.review.if).replace(/\s+/g, " ");
-
-    expect(reviews).toContain("github.event.changes.body != null && github.event.sender.login == github.event.pull_request.user.login && contains(github.event.pull_request.body, '<!-- shepherd:review-changes -->')");
-  });
-
-  test("one workflow takes every trigger: a base retarget arrives as an edit, a comment only when it is created", () => {
-    const wf = parseYaml(readFileSync(path.resolve(import.meta.dir, "../../templates/shepherd.yml"), "utf8"));
-    const reviews = z.string().parse(wf.jobs.review.if).replace(/\s+/g, " ");
+  test("a body edit reviews only when the author edits shepherd's review-changes disclosure, and a base retarget always does", () => {
+    const wf = parseYaml(readFileSync(path.resolve(import.meta.dir, "../../templates/shepherd-trigger.yml"), "utf8"));
+    const starts = z.string().parse(wf.jobs.start.if).replace(/\s+/g, " ");
 
     expect(wf.on.pull_request.types).toContain("edited");
+    expect(starts).toContain("github.event.changes.base != null");
+    expect(starts).toContain("github.event.changes.body != null && github.event.sender.login == github.event.pull_request.user.login && contains(github.event.pull_request.body, '<!-- shepherd:review-changes -->')");
+    expect(starts).toContain("github.event.pull_request.head.repo.full_name == github.repository"); // a fork's token cannot start a workflow
+  });
+
+  test("a person's review settles the check without a review, and a comment counts only when it is created", () => {
+    const wf = parseYaml(readFileSync(path.resolve(import.meta.dir, "../../templates/shepherd.yml"), "utf8"));
+
     expect(wf.on.issue_comment.types).toEqual(["created"]);
-    expect(Object.keys(wf.on).sort()).toEqual(["issue_comment", "pull_request", "pull_request_review"]);
-    expect(reviews).toContain("github.event.changes.base != null");
-    expect(reviews).not.toContain("pull_request_review"); // a person's review reaches only the decide job
+    expect(wf.jobs.review.if).toContain("inputs.event != 'pull_request_review'");
+    expect(wf.jobs.settle.if).toContain("inputs.event == 'pull_request_review'");
   });
 
   test("the workflow passes every provider's credentials, so choosing a provider needs only a secret and SHEPHERD_MODEL", () => {
     const wf = parseYaml(readFileSync(path.resolve(import.meta.dir, "../../templates/shepherd.yml"), "utf8"));
     const env = Object.keys(wf.jobs.review.steps.find((s: { env?: object }) => s.env && "SHEPHERD_MODEL" in s.env).env);
 
-    expect(PROVIDER_ENV.filter((k) => !env.includes(k))).toEqual([]);
-    expect(env).toEqual(expect.arrayContaining(["SHEPHERD_MODEL", "OTEL_EXPORTER_OTLP_ENDPOINT"]));
+    expect(PROVIDER_ENV.filter((k) => !env.includes(k))).toEqual(["OPENAI_COMPATIBLE_BASE_URL", "ANTHROPIC_BASE_URL"]); // endpoints are policy
+    expect(env).toEqual(expect.arrayContaining(["SHEPHERD_MODEL", "OTEL_EXPORTER_OTLP_HEADERS"]));
     // every other setting is the policy's: the workflow carries no override for it
     expect(env.filter((k) => k.startsWith("STAMP_") && k !== "SHEPHERD_BUILD_CLI_IMAGE")).toEqual([]);
   });
@@ -1366,7 +1377,8 @@ describe("Bedrock through OIDC", () => {
     const wf = parseYaml(installWorkflow(read("shepherd.yml"), { environment: "ai-review" }));
 
     expect(wf.jobs.review.env.SHEPHERD_VERSION).toBe(`\${{ vars.SHEPHERD_VERSION || '${version}' }}`);
-    expect(wf.jobs.review.environment).toBe("ai-review");
+    expect(wf.jobs.review.environment).toEqual({ name: "ai-review", deployment: false });
+    expect(wf.jobs.settle.environment).toBeUndefined();
     expect(parseYaml(installWorkflow(read("shepherd.yml"))).jobs.review.environment).toBeUndefined();
     expect(() => installWorkflow(read("shepherd.yml"), { environment: "x\n  evil: 1" })).toThrow("not a GitHub environment name");
     // The bundled template names this version too (tools/sync-gate-version.ts keeps it there on release).
@@ -1374,10 +1386,10 @@ describe("Bedrock through OIDC", () => {
   });
 
   test("init --upgrade reads back the environment, OIDC and region a workflow was written with", () => {
-    const choices = { awsOidc: true, environment: "ai-review", region: "eu-west-1" };
+    const choices = { awsOidc: true, environment: "ai-review", region: "eu-west-1", statusApp: true };
 
     expect(workflowChoices(installWorkflow(read("shepherd.yml"), choices))).toEqual(choices);
-    expect(workflowChoices(read("shepherd.yml"))).toEqual({ awsOidc: false, environment: undefined, region: undefined });
+    expect(workflowChoices(read("shepherd.yml"))).toEqual({ awsOidc: false, environment: undefined, region: undefined, statusApp: false });
     // Hand-edited but valid YAML keeps its environment; dropping it would lose the environment's secrets.
     expect(workflowChoices(read("shepherd.yml").replace(/^( {4}runs-on: .*\n)/m, '$1    environment: "ai-review"\n')).environment).toBe("ai-review");
     expect(workflowChoices(read("shepherd.yml").replace(/^( {4}runs-on: .*\n)/m, "$1    environment:\n      name: ai-review\n")).environment).toBe("ai-review");
@@ -1519,8 +1531,7 @@ describe("team rule packs", () => {
     const p = withRules({ logging: { skill: "docs/rules/logging.md" } });
 
     expect(p.rules.logging?.on_break).toBe("escalate");
-    expect(ruleFlags(p, ["a.ts"], () => null)).toEqual({ flags: [], missing: ["logging: docs/rules/logging.md"] });
-  });
+    expect(ruleFlags(p, ["a.ts"], () => null)).toEqual({ flags: [], missing: ["logging: docs/rules/logging.md"], unread: ["logging: docs/rules/logging.md"] });  });
 
   test("a pack pinned to a commit in another repository is fetched at that commit; an unpinned one is rejected", () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
@@ -1682,13 +1693,13 @@ describe("team rule packs", () => {
         expect(touchesRulePack(policy, ".shepherd/config.yml")).toBe(true);
       }
 
-      expect(inheritRules(withRules({}), () => null)).toEqual({ policy: withRules({}), missing: [] });
+      expect(inheritRules(withRules({}), () => null)).toEqual({ policy: withRules({}), missing: [], unread: [] });
     });
   });
 });
 
 describe("review hardening", () => {
-  const verdict = { verdict: "APPROVE" as const, reasoning: "The change only renames a local variable.", risk: "low" as const, issues: [], notes: [], standards: [], next_steps: "", change_summary: "Renames a local.", safe_because: null };
+  const verdict = { verdict: "APPROVE" as const, reasoning: "The change only renames a local variable.", risk: "low" as const, issues: [], notes: [], standards: [], waived: [], threads: [], next_steps: "", change_summary: "Renames a local.", safe_because: null };
 
   test("an approval that is a probe escalates; a terse real one stands, and only an approval is held", () => {
     const probe = { ...verdict, reasoning: "test", change_summary: "" };
@@ -1905,42 +1916,6 @@ esac
 
       expect(posts.map((p) => p.comments.length)).toEqual([1, 1]);
     }, 10_000);
-  });
-
-  describe("threads across pushes", () => {
-    const comment = (login: string, body: string, bot = true) => ({ author: { login, __typename: bot ? "Bot" : "User" }, body, createdAt: "2026-11-03T00:00:00Z" });
-    const ours = comment("github-actions", `${AUTOMATED_HEADER}\n\n❌ **Blocks approval** · **clamp ignores min**\n\n<!-- gate-run:2026-11-03T11:00:00Z -->`);
-    const thread = (id: string, line: number | null, over: Partial<Thread> = {}, nodes: Thread["comments"]["nodes"] = [ours]) => ({ id, isResolved: false, isOutdated: line === null, path: "a.ts", line, originalLine: line ?? 10, comments: { totalCount: nodes.length, nodes }, ...over });
-    const finding = (line: number, grade = "❌ **Blocks approval**") => ({ path: "a.ts", line, body: `${grade} · **clamp drops max**` });
-    const changed = (...lines: number[]) => new Map([["a.ts", new Set(lines)]]);
-    const plan = (threads: ReturnType<typeof thread>[], anchors: ReturnType<typeof finding>[], lines: Map<string, Set<number>> | null) => planThreads(threads, anchors, lines, "github-actions[bot]");
-
-    test("on untouched code, a finding near an open thread is that thread again, whatever its grade: nothing new posts", () => {
-      expect(plan([thread("T", 10)], [finding(11)], changed(40))).toEqual({ post: [], retire: [], open: 1 });
-      expect(plan([thread("T", 10)], [finding(11)], null).post).toEqual([]);
-      expect(plan([thread("T", 10)], [finding(30)], null).post).toEqual([finding(30)]); // another place is another finding
-      // A verdict that moved from refusal to escalation carries the same finding: it stays in its thread.
-      expect(plan([thread("T", 10)], [finding(11, "⚠️ **Needs a person**")], null)).toEqual({ post: [], retire: [], open: 1 });
-    });
-
-    test("once the code under a thread changes it resolves, and what the model raises there now posts on the new code", () => {
-      expect(plan([thread("T", 10)], [], changed(12))).toEqual({ post: [], retire: ["T"], open: 0 });
-      expect(plan([thread("T", 10)], [finding(11)], changed(12))).toEqual({ post: [finding(11)], retire: ["T"], open: 1 });
-      expect(plan([thread("T", null)], [], null).retire).toEqual(["T"]); // GitHub marked the code under it changed
-      // Untouched code: a finding the model did not repeat stays open for a person to decide.
-      expect(plan([thread("T", 10)], [], changed(40))).toEqual({ post: [], retire: [], open: 1 });
-      expect(plan([thread("T", 10)], [], null)).toEqual({ post: [], retire: [], open: 1 });
-    });
-
-    test("a thread anyone else wrote in, or one read in part, is never resolved, and only ours or a person's count", () => {
-      const joined = thread("J", 10, {}, [ours, comment("sam", "Agreed, add a test too", false)]);
-      const truncated = thread("X", 10, { comments: { totalCount: 51, nodes: [ours] } });
-      const deleted = thread("D", 10, {}, [ours, { author: null, body: "x", createdAt: "" }]);
-      const otherBot = thread("O", 10, {}, [comment("coderabbitai", "nit")]);
-
-      expect(plan([joined, truncated, deleted, otherBot], [], changed(10))).toEqual({ post: [], retire: [], open: 3 });
-      expect(plan([{ ...thread("R", 10), isResolved: true }], [], changed(10)).open).toBe(0);
-    });
   });
 });
 

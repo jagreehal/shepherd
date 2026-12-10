@@ -24,3 +24,8 @@ export function gitSafe(cwd: string): string[] {
 
   return [...GIT_SAFE, ...[...drivers].flatMap((d) => ["clean", "smudge", "process"].flatMap((k) => ["-c", `filter.${d}.${k}=`]).concat("-c", `filter.${d}.required=false`))];
 }
+
+/** A detached worktree at `sha`. The checkout runs no hook or filter: a relative `core.hooksPath` would name the commit's own files. */
+export function addWorktree(repoRoot: string, dir: string, sha: string): void {
+  execFileSync("git", [...gitSafe(repoRoot), "-C", repoRoot, "worktree", "add", "--detach", "-q", dir, sha], { stdio: ["ignore", "ignore", "pipe"], timeout: callTimeout() });
+}

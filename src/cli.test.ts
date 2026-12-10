@@ -5,8 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import Ajv from "ajv";
 import { ConfigSchema, configJsonSchema } from "./config.ts";
-import { runsGate, uncoveredByOwners } from "./doctor.ts";
-import { checkFor, PERSON_DECIDES } from "../gate/src/github.ts";
+import { runsGate, startsReview, uncoveredByOwners } from "./doctor.ts";
+import { AUTHOR_MAY, checkFor, PERSON_DECIDES } from "../gate/src/github.ts";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
@@ -412,6 +412,50 @@ describe("adoption", () => {
     expect(out).toContain("Delete .github/workflows/shepherd-incident.yml: .github/workflows/shepherd.yml replaces it.");
     expect(readFileSync(path.join(dir, ".github/workflows/shepherd-incident.yml"), "utf8")).toBe("name: mine\n");
     expect(run("workflows").out).toContain("kept    .github/workflows/shepherd.yml (exists)");
+    expect(readFileSync(path.join(dir, ".github/workflows/shepherd.yml"), "utf8")).toContain("environment: { name: shepherd, deployment: false }");
+    expect(existsSync(path.join(dir, ".github/workflows/shepherd-trigger.yml"))).toBe(true);
+
+    // A kept workflow from before the trigger starts itself: a trigger beside it would fail on every push.
+    const older = repo({ ".github/workflows/shepherd.yml": "on: [pull_request]\njobs: {}\n" });
+
+    older.run("workflows");
+    expect(existsSync(path.join(older.dir, ".github/workflows/shepherd-trigger.yml"))).toBe(false);
+    older.run("workflows", "--upgrade", "--status-app");
+    const fixer = path.join(older.dir, ".github/workflows/shepherd-fix.yml");
+
+    expect(existsSync(fixer)).toBe(false); // asked for, never assumed
+    expect(older.run("workflows", "--ci-fix").out).toContain("Contents write");
+    writeFileSync(fixer, `${readFileSync(fixer, "utf8")}# old\n`);
+    expect(older.run("workflows", "--upgrade").out).toContain("upgraded .github/workflows/shepherd-fix.yml"); // and kept current
+    expect(existsSync(path.join(older.dir, ".github/workflows/shepherd-trigger.yml"))).toBe(true);
+    const { review, pending, settle: signed } = parse(readFileSync(path.join(older.dir, ".github/workflows/shepherd.yml"), "utf8")).jobs;
+
+    // The App's check goes pending as a review starts, apart from the job that installs shepherd, and settle signs last.
+    expect(signed.needs).toEqual(["review", "pending"]);
+    expect(pending.environment.name).toBe("shepherd");
+    expect(pending.if).toBe(review.if); // every review, a push's or a comment's, withdraws the App's earlier check
+    expect(pending.steps.at(-1).run).toContain('"repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state=pending');
+    expect(pending.steps.slice(1).map((s: { if: string }) => s.if)).toEqual(["steps.head.outputs.sha != ''", "steps.head.outputs.sha != ''"]);
+
+    // Only for someone the reviewer listens to: a stranger's /review must not turn an approved PR pending.
+    const asked = (event: string, association: string, permission: string) => {
+      const at = repo({ "bin/gh": `#!/bin/sh\ncase "$*" in *collaborators/sam/permission*) [ "${permission}" ] && echo "${permission}" ;; *pulls/7*) echo abc ;; *) exit 1 ;; esac\n` }).dir;
+
+      chmodSync(path.join(at, "bin/gh"), 0o755);
+      const r = spawnSync("bash", ["-e", "-c", z.string().parse(pending.steps[0].run)], { env: { ...process.env, PATH: `${at}/bin:${process.env.PATH}`, GITHUB_OUTPUT: path.join(at, "out"), GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: event, PR: "7", WHO: "sam", ASSOCIATION: association }, encoding: "utf8" });
+
+      return [r.status, existsSync(path.join(at, "out")) ? readFileSync(path.join(at, "out"), "utf8").trim() : ""];
+    };
+
+    expect(asked("workflow_dispatch", "", "")).toEqual([0, "sha=abc"]);
+    expect(asked("issue_comment", "COLLABORATOR", "")).toEqual([0, "sha=abc"]);
+    expect(asked("issue_comment", "CONTRIBUTOR", "write")).toEqual([0, "sha=abc"]); // write access through a team
+    expect(asked("issue_comment", "CONTRIBUTOR", "read")).toEqual([0, ""]);
+    expect(asked("issue_comment", "NONE", "")).toEqual([0, ""]); // a failed lookup trusts nobody
+    expect(JSON.stringify(review)).not.toContain("SHEPHERD_APP");
+
+    expect(signed.environment.name).toBe("shepherd"); // where the App's key is
+    expect(signed.steps[0].uses).toMatch(/^actions\/create-github-app-token@[0-9a-f]{40}$/);
   });
 
   test("--upgrade moves an older gate.yml under review: in config.yml, and removes it only once it reads back", () => {
@@ -446,7 +490,7 @@ describe("adoption", () => {
     writeFileSync(file, readFileSync(file, "utf8").replace(/SHEPHERD_VERSION: .*?(?= #|$)/gm, "SHEPHERD_VERSION: 0.0.1"));
     expect(run("workflows", "--upgrade").out).toContain("upgraded .github/workflows/shepherd.yml");
     expect(readFileSync(file, "utf8")).not.toContain("SHEPHERD_VERSION: 0.0.1");
-    expect(readFileSync(file, "utf8")).toContain("environment: ai-review");
+    expect(readFileSync(file, "utf8")).toContain("environment: { name: ai-review, deployment: false }");
   });
 
   test("setup names the key for the gate policy's own model before the loop's", () => {
@@ -469,7 +513,7 @@ describe("adoption", () => {
     expect(out).toContain("pinned    models.loop: bedrock:minimax.minimax-m2.5 in .shepherd/config.yml");
     expect(out).toContain("Next: add your provider key as the AWS_BEARER_TOKEN_BEDROCK secret");
     expect(readFileSync(path.join(dir, ".shepherd/config.yml"), "utf8")).toContain("loop: bedrock:minimax.minimax-m2.5");
-    expect(readFileSync(path.join(dir, ".github/workflows/shepherd.yml"), "utf8")).toContain("environment: ai-review");
+    expect(readFileSync(path.join(dir, ".github/workflows/shepherd.yml"), "utf8")).toContain("environment: { name: ai-review, deployment: false }");
 
     const fresh = repo();
 
@@ -492,6 +536,8 @@ describe("adoption", () => {
 
     expect(text).not.toContain("SHEPHERD_TOKEN");
     expect(text).not.toMatch(/pull_request_target|workflow_run|schedule:/);
+    expect(Object.keys(wf.on).sort()).toEqual(["issue_comment", "workflow_dispatch"]); // both run the default branch's copy, never the PR's
+    expect(text).not.toMatch(/vars\.\w*(BASE_URL|ENDPOINT)/); // anyone who can push can set a variable, so none says where a key is sent
     expect(Object.keys(wf.jobs)).toEqual(["review", "settle"]);
     // The job with the model keys reads code; contents write lives only in settle, which has no secret, no checkout
     // and no action: only the gh on the runner.
@@ -503,7 +549,10 @@ describe("adoption", () => {
     expect(settle.if).toContain("!cancelled()");
     expect(JSON.stringify(settle)).not.toContain("secrets.");
     expect(settle.steps.every((s: { uses?: string }) => s.uses === undefined)).toBe(true);
-    expect(review.steps.find((s: { uses?: string }) => s.uses?.startsWith("actions/checkout"))?.with?.["persist-credentials"]).toBe(false);
+    const checkout = review.steps.find((s: { uses?: string }) => s.uses?.startsWith("actions/checkout"));
+
+    expect(checkout.with["persist-credentials"]).toBe(false);
+    expect(checkout.with.ref).toBe("${{ github.event.repository.default_branch }}"); // Bun runs a checkout's bunfig.toml, so the PR's never sits where bunx starts
     // The model runs nothing, so no step builds, installs or runs the PR's code.
     expect(JSON.stringify(wf)).not.toMatch(/npm (ci|install|run)|pnpm |yarn |bun (install|run)|make /);
 
@@ -529,30 +578,31 @@ describe("adoption", () => {
 
     expect(outputs({ head, retire: ["PRRT_x"], verdict: "ERROR", check: checkFor("ERROR", "", 0) }).out).toContain("description=the review did not finish; comment /review to run it again\n");
     expect(outputs({ head, retire: [], verdict: "REFUSED", check: { state: "failure", description: "changes needed: a\tb\u0001c é" } }).out).toContain("description=changes needed: abc é\n");
+    expect(outputs({ head, retire: [], verdict: "SKIPPED", check: { state: "pending", description: "not reviewed: draft" } }).out).toContain("state=pending\ndescription=not reviewed: draft\n");
     expect(outputs({ head: "x; rm -rf /", retire: [], verdict: "REFUSED", check: { state: "failure", description: "x" } }).code).not.toBe(0); // checked before it is an output
   });
 
   test("settle reads the PR as it is: it resolves only shepherd's own threads, counts the open ones, and an escalation turns green only on an approval of this head from someone who can push", () => {
-    const script = z.string().parse(parse(readFileSync(path.resolve(import.meta.dir, "../templates/shepherd.yml"), "utf8")).jobs.settle.steps[0].run);
+    const script = z.string().parse(parse(readFileSync(path.resolve(import.meta.dir, "../templates/shepherd.yml"), "utf8")).jobs.settle.steps.at(-1).run);
     const bot = { login: "github-actions", __typename: "Bot" };
     const sam = { login: "sam", __typename: "User" };
     const ours = { author: bot, body: "x <!-- gate-run:1 -->" };
     const node = (nodes: object[]) => JSON.stringify({ data: { node: { isResolved: false, comments: { totalCount: nodes.length, nodes } } } });
     const threads = (...open: object[][]) => JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: open.map((nodes) => ({ isResolved: false, comments: { totalCount: nodes.length, nodes } })) } } } } });
-    const shepherdReview = (verdict: string, head = "abc") => ({ user: { login: "github-actions[bot]", type: "Bot" }, state: "COMMENTED", commit_id: head, body: `## 🙋 shepherd: ${verdict} <sub>x</sub>\n<!-- gate-run:1 -->` });
+    const check = (state: string, description: string, by = "github-actions[bot]") => ({ state, description, creator: { login: by } });
     const approval = (login: string, head = "abc", state = "APPROVED") => ({ user: { login, type: "User" }, state, commit_id: head, body: "" });
 
-    type World = { node?: Record<string, string>; open?: string; reviews?: object[]; perm?: Record<string, string>; now?: string };
+    type World = { node?: Record<string, string>; open?: string; reviews?: object[]; perm?: Record<string, string>; checks?: ReturnType<typeof check>[]; commits?: [sha: string, message: string][] };
 
     const settle = (world: World, env: Record<string, string>) => {
       const dir = mkdtempSync(path.join(tmpdir(), "shepherd-settle-"));
 
       dirs.push(dir);
-      write(dir, { ...Object.fromEntries(Object.entries(world.node ?? {}).map(([id, json]) => [`node/${id}`, json])), open: world.open ?? threads(), reviews: JSON.stringify(world.reviews ?? []), now: world.now ?? "failure x", ...Object.fromEntries(Object.entries(world.perm ?? {}).map(([u, p]) => [`perm/${u}`, p])) });
+      write(dir, { ...Object.fromEntries(Object.entries(world.node ?? {}).map(([id, json]) => [`node/${id}`, json])), open: world.open ?? threads(), commits: JSON.stringify({ commits: (world.commits ?? []).map(([sha, message]) => ({ sha, commit: { message } })) }), reviews: JSON.stringify(world.reviews ?? []), now: JSON.stringify(world.checks ?? []), ...Object.fromEntries(Object.entries(world.perm ?? {}).map(([u, p]) => [`perm/${u}`, p])) });
       // gh: each read serves its fixture, already filtered as the step's --jq would; a resolve and the status are recorded.
-      write(dir, { "bin/gh": `#!/bin/sh\ncase "$*" in *resolveReviewThread*) echo "$*" | grep -o 'id=[A-Za-z0-9_]*' >> ${dir}/resolved ;; *reviewThreads*) cat ${dir}/open ;; *PullRequestReviewThread*) id=$(echo "$*" | grep -o 'id=[A-Za-z0-9_]*' | cut -d= -f2); cat ${dir}/node/$id ;; *commits/*/statuses*) cat ${dir}/now ;; *pulls/*/reviews*) cat ${dir}/reviews ;; *collaborators/*) u=$(echo "$*" | sed 's|.*collaborators/\\([^/]*\\)/permission.*|\\1|'); cat ${dir}/perm/$u 2>/dev/null || echo read ;; *statuses/*) echo "$*" > ${dir}/status ;; esac\n` });
+      write(dir, { "bin/gh": `#!/bin/sh\ncase "$*" in *resolveReviewThread*) echo "$*" | grep -o 'id=[A-Za-z0-9_]*' >> ${dir}/resolved ;; *reviewThreads*) cat ${dir}/open ;; *PullRequestReviewThread*) id=$(echo "$*" | grep -o 'id=[A-Za-z0-9_]*' | cut -d= -f2); cat ${dir}/node/$id ;; *commits/*/statuses*) cat ${dir}/now ;; *pulls/*/reviews*) cat ${dir}/reviews ;; */compare/*) cat ${dir}/commits ;; *pulls/7*) echo jag ;; *collaborators/*) u=$(echo "$*" | sed 's|.*collaborators/\\([^/]*\\)/permission.*|\\1|'); cat ${dir}/perm/$u 2>/dev/null || echo read ;; *statuses/*) echo "$GH_TOKEN $*" > ${dir}/status ;; esac\n` });
       chmodSync(path.join(dir, "bin/gh"), 0o755);
-      spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", PR: "7", HEAD_SHA: "abc", RETIRE: "", VERDICT: "", STATE: "", DESCRIPTION: "", ...env }, encoding: "utf8" });
+      spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", PR: "7", HEAD_SHA: "abc", RETIRE: "", VERDICT: "", STATE: "", DESCRIPTION: "", STATUS_TOKEN: "", SIGNER: "", GH_TOKEN: "job", ...env }, encoding: "utf8" });
       const read = (f: string) => (existsSync(path.join(dir, f)) ? readFileSync(path.join(dir, f), "utf8") : "");
 
       return { resolved: read("resolved"), status: read("status") };
@@ -582,14 +632,133 @@ describe("adoption", () => {
     expect(settle({ reviews: [approval("sam", "old")], perm: { sam: "write" } }, escalated).status).toContain(`${PERSON_DECIDES}: touches auth`);
     expect(settle({ reviews: [approval("sam"), approval("sam", "abc", "DISMISSED")], perm: { sam: "write" } }, escalated).status).toContain(`${PERSON_DECIDES}: touches auth`);
 
-    // On a person's review the verdict comes from shepherd's own review of this head, and a review in flight settles itself.
-    expect(settle({ reviews: [shepherdReview("ESCALATE"), approval("sam")], perm: { sam: "write" } }, {}).status).toContain("description=approved by sam");
-    expect(settle({ reviews: [shepherdReview("REFUSED"), approval("sam")], perm: { sam: "admin" } }, {}).status).toBe("");
-    expect(settle({ reviews: [shepherdReview("ESCALATE"), approval("sam")], perm: { sam: "write" }, now: "pending reviewing" }, {}).status).toBe("");
-    expect(settle({ reviews: [shepherdReview("ESCALATE"), approval("sam", "abc", "DISMISSED")], now: "success approved by sam" }, {}).status).toContain(`${PERSON_DECIDES}: no approval of this head`);
-    expect(settle({ reviews: [shepherdReview("APPROVED")], open: threads([{ author: sam }]) }, {}).status).toContain("approved; 1 open thread(s) to resolve");
-    expect(script).toContain(`"${PERSON_DECIDES}: `);
+    // On a person's review the verdict is the last check shepherd signed on this head, and a review in flight settles itself.
+    const decide = check("failure", `${PERSON_DECIDES}: touches auth`);
+    const bySam = { reviews: [approval("sam")], perm: { sam: "write" } };
+
+    expect(settle({ ...bySam, checks: [decide] }, {}).status).toContain("description=approved by sam");
+    expect(settle({ ...bySam, checks: [check("failure", "changes needed: x")] }, {}).status).toBe("");
+    expect(settle({ ...bySam, checks: [check("pending", "shepherd is reviewing this head"), decide] }, {}).status).toBe("");
+    expect(settle({ reviews: [approval("sam", "abc", "DISMISSED")], checks: [check("success", "approved by sam")] }, {}).status).toContain(`${PERSON_DECIDES}: no approval of this head`);
+    expect(settle({ open: threads([{ author: sam }]), checks: [check("success", "approved; no open thread")] }, {}).status).toContain("approved; 1 open thread(s) to resolve");
+
+    // Where the policy lets the author decide, their own review of only `/approve` settles this head, as an approval would.
+    const own = (body: string, login = "jag", at = "abc") => ({ ...approval(login, at, "COMMENTED"), body });
+    const alone = { VERDICT: "ESCALATE", STATE: "failure", DESCRIPTION: `${AUTHOR_MAY}: touches auth` };
+    const byAuthor = { reviews: [own("/approve\n")], perm: { jag: "admin", sam: "write" } };
+
+    expect(settle(byAuthor, alone).status).toContain("description=approved by jag, the author");
+    expect(settle({ ...byAuthor, checks: [check("failure", `${AUTHOR_MAY}: touches auth`)] }, {}).status).toContain("state=success");
+    expect(settle({ ...byAuthor, checks: [check("success", "approved by jag, the author")] }, {}).status).toContain("state=success");
+    expect(settle({ ...byAuthor, reviews: [], checks: [check("success", "approved by jag, the author")] }, {}).status).toContain(`${AUTHOR_MAY}: no approval of this head`);
+    expect(settle({ ...byAuthor, open: threads([ours]) }, alone).status).toContain(`${AUTHOR_MAY}: approved by jag; 1 open thread(s)`);
+    expect(settle({ ...byAuthor, reviews: [approval("sam")] }, alone).status).toContain("description=approved by sam");
+
+    // Someone else's approval keeps the author's say: it still counts once theirs is dismissed.
+    const bob = settle({ ...byAuthor, reviews: [approval("sam")] }, alone).status;
+
+    expect(bob).toContain("description=approved by sam; the author may");
+    expect(settle({ ...byAuthor, reviews: [approval("sam", "abc", "DISMISSED"), own("/approve")], checks: [check("success", "approved by sam; the author may")] }, {}).status).toContain("description=approved by jag, the author");
+
+    // An approval of a `/fix` commit, carried to a later head, goes when it is dismissed.
+    const commits: World["commits"] = [["a", "feat: x"], ["fix", "fix: y\n\nShepherd: fix"], ["abc", "docs"]];
+    const carried = { checks: [check("success", "approved; no open thread")], perm: { sam: "write", kim: "write", passerby: "read" }, commits };
+    const gone = approval("sam", "fix", "DISMISSED");
+
+    expect(settle({ ...carried, reviews: [gone] }, {}).status).toContain(`${PERSON_DECIDES}: the approval of shepherd's fix was dismissed`);
+    expect(settle({ ...carried, reviews: [gone, approval("kim", "a"), approval("passerby", "fix")] }, {}).status).toContain("state=failure"); // before the fix, or cannot push
+    expect(settle({ ...carried, reviews: [gone, approval("kim", "fix")] }, {}).status).toContain("state=success");
+    expect(settle({ ...carried, reviews: [approval("sam", "fix")] }, {}).status).toContain("state=success");
+    expect(settle({ ...carried, reviews: [gone], commits: [["abc", "feat: x"]] }, {}).status).toContain("state=success"); // no fix here
+
+    for (const review of [own("/approve", "jag", "old"), own("/approve once CI passes"), own("looks fine"), own("/approve", "sam")]) {
+      expect(settle({ ...byAuthor, reviews: [review] }, alone).status).toContain(`${AUTHOR_MAY}: touches auth`);
+    }
+
+    expect(settle({ ...byAuthor, perm: { jag: "read" } }, alone).status).toContain(`${AUTHOR_MAY}: touches auth`);
+    expect(settle(byAuthor, escalated).status).toContain(`${PERSON_DECIDES}: touches auth`); // off: a team's author never decides
+    expect(settle({ ...byAuthor, checks: [check("failure", `${PERSON_DECIDES}: x, the author may: y, the author`)] }, {}).status).toBe(""); // the reviewer's words are not the setting
+    expect(settle(byAuthor, { VERDICT: "REFUSED", STATE: "failure", DESCRIPTION: "changes needed: x" }).status).toContain("description=changes needed: x");
+
+    // With the GitHub App, only its own checks count and its token sets the next one: another workflow's approval is not one.
+    const app = { SIGNER: "my-app[bot]", STATUS_TOKEN: "app" };
+
+    expect(settle({ checks: [check("success", "approved; no open thread")] }, app).status).toBe("");
+    expect(settle({ ...bySam, checks: [check("success", "approved; no open thread"), { ...decide, creator: { login: "my-app[bot]" } }] }, app).status).toMatch(/^app .*approved by sam/);
+    expect(settle({ checks: [check("success", "approved; no open thread")] }, {}).status).toStartWith("job ");
+
+    // A review in flight settles itself: another workflow's later success does not bring the App's old approval back.
+    const old = check("success", "approved; no open thread", "my-app[bot]");
+    const reviewing = (by?: string) => check("pending", "shepherd is reviewing this head", by);
+
+    expect(settle({ ...bySam, checks: [check("success", "ok"), reviewing("my-app[bot]"), old] }, app).status).toBe("");
+    expect(settle({ ...bySam, checks: [reviewing(), old] }, app).status).toBe(""); // the App's own pending has not landed yet
+    expect(settle({ ...bySam, checks: [check("success", "ok"), reviewing(), old] }, app).status).toBe("");
+    expect(settle({ ...bySam, checks: [check("success", "ok"), old, reviewing("my-app[bot]")] }, app).status).toMatch(/^app .*state=success/); // that review finished
+
+    // A draft, or a PR without its label: the App withdraws the approval it signed on this head.
+    expect(settle({ ...bySam, checks: [check("success", "approved; no open thread", "my-app[bot]")] }, { ...app, VERDICT: "SKIPPED", STATE: "pending", DESCRIPTION: "not reviewed: draft" }).status).toMatch(/^app .*state=pending -f description=not reviewed: draft/);
+    expect(script).toContain(`decides="${PERSON_DECIDES}"`);
     expect(checkFor("ESCALATE", "touches auth", 0).description).toStartWith(`${PERSON_DECIDES}: `);
+    expect(script).toContain(`"${AUTHOR_MAY}"* |`);
+    expect(checkFor("ESCALATE", "touches auth", 0, true).description).toBe(`${AUTHOR_MAY}: touches auth`);
+  }, 60_000);
+
+  test("the trigger holds no key and only starts shepherd.yml: a setup PR warns, any other failure fails", () => {
+    const text = readFileSync(path.resolve(import.meta.dir, "../templates/shepherd-trigger.yml"), "utf8");
+    const { on, permissions, jobs } = parse(text);
+
+    expect(permissions).toEqual({ actions: "write" });
+    expect(text).not.toContain("secrets.");
+    expect(text).not.toContain("uses:");
+    expect(Object.keys(on).sort()).toEqual(["pull_request", "pull_request_review"]);
+
+    const start = (answer: string) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "shepherd-trigger-"));
+
+      dirs.push(dir);
+      write(dir, { "bin/gh": `#!/bin/sh\necho "$*" >> ${dir}/args\n${answer}\n`, "bin/sleep": "#!/bin/sh\n" });
+      chmodSync(path.join(dir, "bin/gh"), 0o755);
+      chmodSync(path.join(dir, "bin/sleep"), 0o755);
+      const r = spawnSync("bash", ["-e", "-c", z.string().parse(jobs.start.steps[0].run)], { env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", PR: "7", EVENT: "pull_request" }, encoding: "utf8" });
+
+      return { code: r.status, out: r.stdout, args: readFileSync(path.join(dir, "args"), "utf8").trim().split("\n") };
+    };
+
+    expect(start("exit 0")).toMatchObject({ code: 0, args: ["workflow run shepherd.yml --repo o/r -f pr=7 -f event=pull_request"] }); // no --ref: the default branch
+    const setup = start(`echo "HTTP 422: Workflow does not have 'workflow_dispatch' trigger" >&2; exit 1`);
+
+    expect(setup.code).toBe(0);
+    expect(setup.out).toContain("::warning::");
+
+    // GitHub's own error is retried, then fails; a refusal fails at once.
+    const down = start("echo 'HTTP 500: server error' >&2; exit 1");
+
+    expect([down.code, down.args.length]).toEqual([1, 3]);
+    const refused = start("echo 'HTTP 403: Resource not accessible by integration' >&2; exit 1");
+
+    expect([refused.code, refused.args.length]).toEqual([1, 1]);
+    expect(start('[ "$(wc -l < "$(dirname "$0")/../args")" -ge 2 ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }').code).toBe(0);
+  });
+
+  test("the review step refuses a version that names another package, and a region that names another host", () => {
+    const step = parse(readFileSync(path.resolve(import.meta.dir, "../templates/shepherd.yml"), "utf8")).jobs.review.steps.find((x: { run?: string }) => x.run?.includes("bunx"));
+
+    const ran = (env: Record<string, string>) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "shepherd-run-"));
+
+      dirs.push(dir);
+      write(dir, { "bin/bunx": `#!/bin/sh\ntouch ${dir}/ran\n` });
+      chmodSync(path.join(dir, "bin/bunx"), 0o755);
+      spawnSync("bash", ["-e", "-c", z.string().parse(step.run)], { env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, RUNNER_TEMP: dir, PR: "7", SHEPHERD_VERSION: "1.2.3", AWS_REGION: "", ...env } });
+
+      return existsSync(path.join(dir, "ran"));
+    };
+
+    expect(ran({})).toBe(true);
+    expect(ran({ AWS_REGION: "eu-west-1" })).toBe(true);
+    expect(ran({ SHEPHERD_VERSION: "npm:evil@1.0.0" })).toBe(false);
+    expect(ran({ AWS_REGION: "evil.example/#" })).toBe(false);
   });
 
   test("doctor reads which of shepherd's directories CODEOWNERS leaves uncovered", () => {
@@ -622,10 +791,28 @@ describe("adoption", () => {
     const after = JSON.parse(run("doctor", "--json").out);
 
     expect(after.find((c: { check: string }) => c.check === "skills")?.status).toBe("ok");
-    expect(after.find((c: { check: string }) => c.check === "review workflow")?.status).toBe("ok");
+    expect(after.find((c: { check: string }) => c.check === "review workflow")).toMatchObject({ status: "warn", fix: "shepherd workflows --upgrade" }); // it runs as each PR has it
+    expect(after.find((c: { check: string }) => c.check === "key environment")).toMatchObject({ status: "warn", detail: expect.stringContaining("names no GitHub environment") });
     expect(after.find((c: { check: string }) => c.check === "review runs")?.status).toBe("warn"); // no GitHub here
     expect(after.find((c: { check: string }) => c.check === "code owners")).toMatchObject({ status: "warn", detail: expect.stringContaining("no CODEOWNERS file") });
     expect(after.find((c: { check: string }) => c.check === "code owner review")?.status).toBe("warn");
+
+    rmSync(path.join(dir, ".github/workflows/shepherd-gate.yml"));
+    run("workflows");
+    spawnSync("git", ["add", "-A"], { cwd: dir });
+    spawnSync("git", ["commit", "-qm", "workflows"], { cwd: dir, env: { ...process.env, ...ID } });
+    spawnSync("git", ["push", "-q", "origin", "HEAD:main"], { cwd: dir });
+    expect(JSON.parse(run("doctor", "--json").out).find((c: { check: string }) => c.check === "review workflow")).toMatchObject({ status: "ok", detail: expect.stringContaining("from the default branch") });
+
+    // Working alone there is no code owner to ask for, so doctor does not.
+    const policyFile = path.join(dir, ".shepherd/config.yml");
+
+    writeFileSync(policyFile, readFileSync(policyFile, "utf8").replace(/^review:$/m, "review:\n  author_can_accept: true"));
+    spawnSync("git", ["commit", "-qam", "alone"], { cwd: dir, env: { ...process.env, ...ID } });
+    spawnSync("git", ["push", "-q", "origin", "HEAD:main"], { cwd: dir });
+    const solo = JSON.parse(run("doctor", "--json").out);
+
+    for (const name of ["code owners", "code owner review"]) expect(solo.find((c: { check: string }) => c.check === name)).toMatchObject({ status: "ok", detail: expect.stringContaining("author_can_accept") });
   }, 60_000);
 
   test("acceptance fails, apart from any violation, when the agent did not finish", () => {
@@ -676,4 +863,8 @@ test("only a workflow that invokes gate on pull requests counts as running it", 
   expect(runsGate(steps("      - uses: actions/checkout@v4\n        with: { repository: jagreehal/shepherd, path: .gate-tool }\n"))).toBe(false);
   expect(runsGate(steps("      - run: bunx @jagreehal/shepherd install\n"))).toBe(false);
   expect(runsGate("on: { push: {} }\njobs:\n  r:\n    steps:\n      - run: shepherd gate 1\n")).toBe(false);
+  expect(runsGate("on: { workflow_dispatch: {} }\njobs:\n  r:\n    steps:\n      - run: shepherd gate 1\n")).toBe(true);
+
+  expect(startsReview(readFileSync(path.resolve(import.meta.dir, "../templates/shepherd-trigger.yml"), "utf8"), "shepherd.yml")).toBe(true);
+  expect(startsReview(steps("      - run: echo hi\n"), "shepherd.yml")).toBe(false);
 });

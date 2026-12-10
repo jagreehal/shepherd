@@ -92,53 +92,6 @@ deferred finding with its options:
 - **stopped at the round cap:** what the last round still found, and a request
   to reconsider the approach before running again.
 
-## Handoff mode
-
-When `SHEPHERD_HANDOFF` names a directory, this session holds no push
-credential: the CI workflow (`templates/shepherd.yml`) runs the model with a
-token that can comment and read but not write code, and a later job with no
-model pushes what you hand it. An iteration then differs in six places:
-
-- **Swarm hands its round off instead of posting it.** Write the round JSON
-  (swarm's `references/formats.md`) to `$SHEPHERD_HANDOFF/round.json` and post
-  neither the inline review nor the summary: the publish job, which runs no
-  model, renders both with `shepherd inline` and `shepherd summary` and posts
-  them, the summary carrying on the round number of the one already on the PR.
-  A model that wrote review Markdown itself once posted bare comments with no
-  header, title or prompt. Under `suggest` the review is the whole output: a
-  run that ends with findings and no `round.json` has failed. Threads still
-  resolve and triage still runs with the job's token as before. Never comment
-  `/shepherd` or run `shepherd review`: that asks the workflow to run you again.
-
-- **Commit, never push.** Commit on the PR branch as usual. Append the handoff
-  addition from `references/dispatch.md` to every runner brief. After a runner,
-  the remote head must still be `H0` and your local HEAD is its
-  `new_head_sha`; a remote that moved means someone pushed, so stop and
-  re-baseline next iteration.
-- **One quality round.** Swarm posts inline comments on lines GitHub has, so it
-  cannot review commits that are not pushed yet. Run round 1 and stop the loop;
-  the push starts CI, and CI finishing starts the next iteration, which reviews
-  these commits.
-- **No thread resolves on an unpushed fix.** The next iteration's triage sees
-  the pushed fix and resolves the thread then.
-- **Step 4 runs only when HEAD is still `H0`.** Otherwise the gate has nothing to
-  judge until the push; report `pending`.
-- **Step 5 writes the status for the workflow to set.** Never call the
-  statuses API or run `shepherd notify`: the job's token cannot set a status,
-  and the call fails with 403. Write `$SHEPHERD_HANDOFF/status.json` with your file tool:
-  `{"state": "<success|pending|failure>", "description": "<the line>"}`, and
-  each job id ci-repair wants rerun on its own line in
-  `$SHEPHERD_HANDOFF/rerun-jobs.txt`. The publish job pushes your commits,
-  sets the status on the head it pushed (`pending` whenever it pushed: those
-  commits are not reviewed yet; with nothing pushed or rerun, `failure` in
-  place of `pending` when the round has findings above NIT), reruns the jobs,
-  and notifies. It refuses a
-  push that is not a fast-forward of `H0` or that touches a protected path
-  (workflows, hooks, package manager config, manifests, lockfiles), and sets
-  `failure` naming why.
-
-Done when every commit is on the local PR branch and `status.json` exists.
-
 ## Team policy and recipes
 
 Load the team policy once, as `references/policy.md` says, and pass it to
@@ -471,9 +424,10 @@ gh api "repos/{owner}/{repo}/commits/<H2>/statuses" \
     --jq '[.latestReviews[] | select(.body | contains("<!-- gate-run:")) | .body[:1200]][0]'
   ```
 - `error`: the review did not finish. Comment `/review` once per head.
-- No status on `H2`, and `gh run list --workflow shepherd.yml --commit <H2>`
-  shows no run or only cancelled and skipped ones: nothing will review `H2` on
-  its own. Ask once per head, when `gate_applied_for_sha != H2`: in label mode
+- No status on `H2`, and `gh run list --workflow shepherd.yml --json
+  displayTitle,status,conclusion,createdAt` shows no run titled `shepherd
+  #<number>` since the push, or only cancelled and skipped ones: nothing will
+  review `H2` on its own. Ask once per head, when `gate_applied_for_sha != H2`: in label mode
   remove and re-add the label; in all-PRs mode comment `/review` followed by the
   header on its own lines (the workflow reads only the first line). Set
   `gate_applied_for_sha = H2` and report `pending`.
@@ -482,15 +436,14 @@ Never report an older head's verdict as current.
 
 Report approved, refused, escalate, or pending, with the one-line reason. A base
 merge is a push, so the review runs again on the new head. Never try to get
-around the gate.
+around the gate. An escalation is a person's to settle: never approve the PR,
+or submit an `/approve` review, for them.
 
 ## Step 5: Status, summary and hand-back
 
 Set the `shepherd` commit status on `H2`, every iteration, so the PR shows
 where the loop got to even after this session ends. Green CI must never read
-as "done" while shepherd still has work or is waiting on the author. In
-handoff mode, write `$SHEPHERD_HANDOFF/status.json` instead and skip this
-command (Handoff mode, above):
+as "done" while shepherd still has work or is waiting on the author:
 
 ```bash
 gh api "repos/<owner>/<repo>/statuses/<H2>" -f context=shepherd \

@@ -44,7 +44,7 @@ Someone who can push approves the head on GitHub, during the review or after it.
 
 - **Dismissed approval**: dismissing the approval sets `failure` again.
 - **Resolved threads**: GitHub sends no event for a resolved thread. After you resolve the last one, approve again or submit any review, and Shepherd updates the status.
-- **Forks**: on a pull request from a fork, an approval can't change the status, because GitHub gives that event a read-only token. An escalated fork pull request stays `failure`, and someone allowed to bypass the branch rule merges it.
+- **Forks**: on a pull request from a fork, GitHub gives the approval event a read-only token, so the approval can't set the status by itself. After approving, run `gh workflow run shepherd.yml -f pr=<number> -f event=pull_request_review`.
 
 ## Who approves
 

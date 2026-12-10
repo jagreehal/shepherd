@@ -134,7 +134,7 @@ export const schemaLine = (version: string) => `# yaml-language-server: $schema=
 
 const BUILT_IN: Config = {
   lenses: {},
-  fixes: { mode: "push" },
+  fixes: { mode: "suggest" }, // a policy opts into local or push
   recipes: {
     review: { steps: ["swarm"] },
     fix: { steps: ["swarm", "triage", "simplify", "swarm"] }, // runs under fixes.mode local: nothing it needs is pushed
@@ -229,7 +229,7 @@ const pathEscapes = (rel: string) => rel.startsWith("/") || rel.split("/").inclu
 
 /** Merge layers in order: a later layer replaces a scalar and merges a map by name; a lens merges field by field. */
 function merge(layers: Layer[]): Effective {
-  const out: Effective = { tiers: {}, ladder: null, models: {}, lenses: {}, checks: {}, fixes: { value: { mode: "push" }, source: "built-in" }, escalate: null, branding: null, ci: null, recipes: {}, ignored: [] };
+  const out: Effective = { tiers: {}, ladder: null, models: {}, lenses: {}, checks: {}, fixes: { value: { mode: "suggest" }, source: "built-in" }, escalate: null, branding: null, ci: null, recipes: {}, ignored: [] };
 
   for (const { source, config } of layers) {
     const tag = <T>(value: T) => ({ value, source });

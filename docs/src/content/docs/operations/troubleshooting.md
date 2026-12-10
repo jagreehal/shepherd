@@ -33,8 +33,8 @@ Look for the `shepherd` run in the repository's **Actions** tab, then check for 
 
 - **Draft**: Shepherd skips drafts and sets `not reviewed: PR is a draft`. Mark the pull request ready, which starts a review.
 - **Trigger label**: with `review.label` set, Shepherd skips a pull request without the label the same way. Add the label.
-- **No workflow on the default branch**: merge `.github/workflows/shepherd.yml`. `shepherd doctor` warns if it's missing.
-- **Fork**: GitHub gives a `pull_request` run from a fork no secrets. Someone who can push comments `/review`.
+- **No workflow on the default branch**: merge `shepherd.yml` and `shepherd-trigger.yml`. Until then, the `shepherd-trigger` run shows a warning. `shepherd doctor` warns if either is missing.
+- **Fork**: a pull request from a fork can't start the review. Someone who can push comments `/review`.
 - **Superseded**: a newer push or `/review` cancelled the run in flight. The newest run carries the verdict.
 
 ### A `/review` comment didn't start a review
@@ -52,7 +52,9 @@ Shepherd acts on a comment only if it's a new top-level comment in the pull requ
 
 Open the `shepherd` run's log in the **Actions** tab and check for each of these causes:
 
-- **Missing or wrong model key**: `shepherd doctor` says whether the model's key is a repository secret. If you set up the workflow with `--environment`, store the key in that environment's secrets.
+- **Missing or wrong model key**: `shepherd doctor` says whether the model's key is set in the workflow's GitHub environment.
+- **An environment that blocks the default branch**: the review runs from the default branch, so the environment has to allow it.
+- **A model endpoint set as a variable**: move it to `provider.base_url` or `provider.anthropic_base_url` under `review:` in `.shepherd/config.yml`.
 - **A guard limit**: Shepherd stops a review that passes a limit in `guard` under `review:`. The defaults are $2, 3 million tokens, 80 tool calls or 15 minutes. See [Limit your spend](/shepherd/operations/costs/#limit-your-spend).
 - **A provider error**: the log names the provider's error. Fix the key, quota or model id it names.
 
@@ -67,7 +69,7 @@ GitHub stops the job after 20 minutes, which leaves the status `pending`. Commen
 Read the status description, then match it here:
 
 - **`approved; N open thread(s) to resolve`**: threads that are Shepherd's, or that a person wrote in, are still open. Read and resolve them yourself, because Shepherd never resolves a thread a person is in. GitHub sends no event for a resolved thread, so comment `/review` or submit any review after you resolve the last one.
-- **`a person decides: …`**: someone who can push approves the head the review read. On a pull request from a fork, an approval can't change the status, so someone allowed to bypass the branch rule merges it.
+- **`a person decides: …`**: someone who can push approves the head the review read. If that's only you, see [When you work alone](/shepherd/guides/pull-requests/#when-you-work-alone). On a pull request from a fork, run `gh workflow run shepherd.yml -f pr=<number> -f event=pull_request_review` after approving.
 - **Stacked pull request**: Shepherd holds the approval until someone approves or merges the parent pull request. Comment `/review` once that happens.
 
 ## Policy and house rules

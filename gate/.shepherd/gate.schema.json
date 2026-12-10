@@ -639,6 +639,16 @@
       },
       "additionalProperties": false
     },
+    "author_can_accept": {
+      "description": "For a repository one person works in: the author may settle an escalation of their own PR by submitting a review that says only /approve. Leave it off where someone else can approve.",
+      "type": "boolean"
+    },
+    "house_rules_chars": {
+      "description": "Characters the house rules other than REVIEW.md share in the prompt. A file that does not fit is left out whole, and the review says so.",
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
     "advise_on_deny": {
       "description": "When a gate denies, still ask the model, and append its findings to the refusal as advice. It cannot approve.",
       "type": "boolean"

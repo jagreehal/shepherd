@@ -42,7 +42,7 @@ Pick the page for what you need to do:
 Check that you have these before you set up Shepherd:
 
 - **Code host**: a repository on GitHub, with GitHub Actions turned on.
-- **Model**: a key for a model provider, stored as an Actions secret. Shepherd works with OpenCode, Anthropic, OpenAI, OpenRouter and Amazon Bedrock. [Environment and credentials](/shepherd/reference/environment/) lists each one.
+- **Model**: a key for a model provider, stored as a secret in a GitHub environment. Shepherd works with OpenCode, Anthropic, OpenAI, OpenRouter and Amazon Bedrock. [Environment and credentials](/shepherd/reference/environment/) lists each one.
 - **Setup machine**: Bun and an authenticated GitHub CLI (`gh`), to run `shepherd init`.
 - **Coding agent** (optional): an agent that loads skills and runs subagents, such as Claude Code or OpenCode, for the local skills.
 
@@ -104,7 +104,7 @@ To find the option that fits, compare what starts each one and what it may chang
 
 | Option | What starts a review | Where it runs | What it changes |
 | --- | --- | --- | --- |
-| [Review in GitHub Actions](/shepherd/integrations/github-actions/) | A push, a pull request marked ready, or a `/review` comment | Your Actions runner | Nothing |
+| [Review in GitHub Actions](/shepherd/integrations/github-actions/) | A push, a pull request marked ready, or a `/review` comment | Your Actions runner | Nothing. With the fix workflow installed, a `/fix` comment adds a commit to the pull request |
 | [`/shepherd <pr>`](/shepherd/start/quickstart/) | You run it in your coding agent | Your machine | Nothing, your working tree, or the pull request branch, as `fixes.mode` allows |
 | [`/shepherd --local`](/shepherd/guides/local-review/) | You run it before you open a pull request | Your machine | Your working tree only. It doesn't commit or push |
 | [`shepherd local review`](/shepherd/guides/local-review/#review-from-an-editor-hook) | You run it from the terminal, or an editor hook does | Your machine | Nothing, and it posts nothing |

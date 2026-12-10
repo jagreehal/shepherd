@@ -58,7 +58,7 @@ To give the policy a lens for each stack your repository uses (React, Next.js, N
 
 Keep these in mind:
 
-- **No policy yet**: a repository with no policy uses the built-in `push` mode. Create and merge a policy before you rely on review-only behaviour.
+- **No policy yet**: a repository with no policy uses the built-in `suggest` mode, so Shepherd reports findings and changes no code. Set `fixes.mode` to `local` or `push` when you want fixes.
 - **Existing policy**: rerunning `init` keeps an existing `.shepherd/config.yml`, and `--preset` on it changes only `fixes.mode`. `shepherd config explain` shows the effective mode.
 
 Commit `.shepherd/config.yml` and merge it into the default branch. The pull request workflow reads that branch, never unmerged policy edits.

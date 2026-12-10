@@ -192,7 +192,7 @@ describe("the review loop", () => {
   test("a guard rule stops a runaway loop and says which rule fired", async () => {
     const reads = Array.from({ length: 6 }, (_, i) => turn(call("read_file", { path: "total.ts" }, String(i))));
 
-    await expect(run(new MockLanguageModelV4({ doGenerate: reads }), "max-tools:2")).rejects.toThrow(/review stopped: /);
+    await expect(run(new MockLanguageModelV4({ doGenerate: reads }), "max-tools:2")).rejects.toThrow("review stopped: tool calls 3 exceed 2. guard.max_tools under review: in .shepherd/config.yml sets this limit");
   });
 
   test("the summary names the model, the tool calls, the cost and the time", () => {

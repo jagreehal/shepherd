@@ -27,7 +27,10 @@ shepherd workflows --upgrade
 
 The command does each of these:
 
-- **Workflow**: rewrites `.github/workflows/shepherd.yml` from that release's template and pins `SHEPHERD_VERSION`. It keeps the job's environment, OIDC and region.
+- **Workflows**: rewrites `shepherd.yml` and `shepherd-trigger.yml` from that release's templates and pins `SHEPHERD_VERSION`. It keeps the job's environment, OIDC, region and GitHub App, and updates `shepherd-fix.yml` if you installed it.
+- **Environment**: a workflow that named no environment now uses `shepherd`. Your repository secret keeps working. To move the key, run `shepherd init` with it in your environment, then delete the repository secret.
+- **Endpoints**: if you set `ANTHROPIC_BASE_URL`, `OPENAI_COMPATIBLE_BASE_URL` or `OTEL_EXPORTER_OTLP_ENDPOINT` as a variable, write its value under `review:` in `.shepherd/config.yml`.
+- **Bedrock through OIDC**: the AWS role has to trust `repo:<owner>/<repo>:environment:<name>`, where the review now runs.
 - **Older gate policy**: moves an older `.shepherd/gate.yml` under `review:` in `.shepherd/config.yml`, and removes `gate.yml` once the new file reads back.
 - **Older workflows**: prints which older workflow files to delete: `shepherd-gate.yml`, `shepherd-gate-edited.yml`, `shepherd-gate-actions.yml`, `shepherd-incident.yml` and `shepherd-audit.yml`.
 

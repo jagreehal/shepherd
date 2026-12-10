@@ -3,7 +3,7 @@ title: "Score exported traces in garden"
 description: "Feed garden the traces Shepherd exports, from files, Grafana Tempo or Datadog, and read the trace signals and coverage limits in its report."
 ---
 
-The CI review and Shepherd's local loop already export spans through autotel once `OTEL_EXPORTER_OTLP_ENDPOINT` is set (see [Trace an iteration](/shepherd/operations/traces/)). [Garden](/shepherd/operations/gardening/) can read those traces back and add them to its score. Scoring from GitHub alone needs no telemetry backend, and trace signals never change the accepted-fix rule.
+The CI review and Shepherd's local loop already export spans through autotel once you name a collector (see [Trace an iteration](/shepherd/operations/traces/)). [Garden](/shepherd/operations/gardening/) can read those traces back and add them to its score. Scoring from GitHub alone needs no telemetry backend, and trace signals never change the accepted-fix rule.
 
 ## Choose a trace source
 
@@ -86,7 +86,7 @@ For the bundled weekly workflow, set the repository variable `GARDEN_TEMPO_URL` 
 
 ## Query Datadog
 
-Garden reads spans that the CI review and the local loop sent through Datadog's OTLP intake, with `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.<site>` and `OTEL_EXPORTER_OTLP_HEADERS=dd-api-key=<key>`. Set three variables:
+Garden reads spans that the CI review and the local loop sent through Datadog's OTLP intake, with the endpoint `https://otlp.<site>` and `OTEL_EXPORTER_OTLP_HEADERS=dd-api-key=<key>`. Set three variables:
 
 ```bash
 export GARDEN_DATADOG_SITE=datadoghq.eu   # your Datadog site

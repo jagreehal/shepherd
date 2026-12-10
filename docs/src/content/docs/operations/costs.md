@@ -10,7 +10,7 @@ Shepherd has no price of its own. Each review calls the model you chose, on your
 
 ## Pricing
 
-Your model provider bills each review's input and output tokens at its own rates, on the key you stored as an Actions secret. To bill reviews to a separate account or budget, give the review job its own key, for example in a GitHub environment with `--environment` (see [Set up the review](/shepherd/integrations/github-actions/#set-up-the-review)).
+Your model provider bills each review's input and output tokens at its own rates, on the key in the workflow's GitHub environment. To bill reviews to a separate account or budget, store a key of its own there (see [Set up the review](/shepherd/integrations/github-actions/#set-up-the-review)).
 
 Shepherd prices each model call from the `pricing:` entry under `review:` in `.shepherd/config.yml`, and from nothing else. `shepherd init` and `shepherd workflows` write that entry for the model you choose, from the list price on [models.dev](https://models.dev). To use your region's or contract's rate, edit the entry. [Prices and the review's budget](/shepherd/configuration/models/#prices-and-the-reviews-budget) shows the format.
 
@@ -62,7 +62,7 @@ Shepherd stops a review once it passes any limit in `guard` under `review:`. The
 | `max_tools` | `80` | Tool calls the model makes in one review |
 | `timeout` | `15m` | Time one review runs |
 
-A review that hits a limit doesn't finish: Shepherd sets the `shepherd` status to `error`, and someone comments `/review` to run it again. GitHub also stops the job after 20 minutes.
+A review that hits a limit doesn't finish: Shepherd sets the `shepherd` status to `error`, names the limit and its setting, and someone comments `/review` to run it again. GitHub also stops the job after 20 minutes.
 
 If a model has no `pricing:` entry, the dollar budget can't apply. The review runs under the token ceiling alone, and the run's log says `budget guard inactive`.
 

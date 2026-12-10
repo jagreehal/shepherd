@@ -4,8 +4,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
-import { defaultBranchReader, defaultBranchRef, fetchPackLenses, ghFetch, ghFetchDir, loadPolicy, type Config } from "./config.ts";
+import { defaultBranchReader, defaultBranchRef, fetchPackLenses, ghFetch, ghFetchDir, loadPolicy, TEAM_FILES, type Config } from "./config.ts";
 import { bundledSkills } from "./install.ts";
+import { environmentLock, type Gh } from "./setup.ts";
+import { workflowChoices } from "../gate/src/policy.ts";
 import { lensProblems, pluginRoots, providerKeyEnv, skillDirs } from "./lens.ts";
 
 export type Check = { check: string; status: "ok" | "warn" | "fail"; detail: string; fix?: string };
@@ -23,8 +25,26 @@ const attempt = <T>(f: () => T): T | Error => {
 // Where a harness looks for skills: the bare-name directories, plus OpenCode's.
 const SKILL_DIRS = (home: string, repo: string) => [...skillDirs(home, repo), path.join(home, ".config/opencode/skills")];
 
+const ReviewsOwn = z.object({ review: z.object({ author_can_accept: z.literal(true) }) });
+
+const PR_EVENTS = ["pull_request", "pull_request_target"];
+
+/** gh with its answer kept on a failure: the API prints the error's body on stdout. */
+const ghIn = (repo: string): Gh => (args) => {
+  const out = attempt(() => run("gh", args, repo));
+
+  return out instanceof Error ? { ok: false, out: "stdout" in out ? String(out.stdout) : "" } : { ok: true, out };
+};
+
+/** True when a workflow starts `workflow` on pull requests, as shepherd-trigger.yml does. */
+export function startsReview(text: string, workflow: string): boolean {
+  const parsed = Workflow.safeParse(attempt(() => parse(text)));
+
+  return parsed.success && parsed.data.on.some((t) => PR_EVENTS.includes(t)) && Object.values(parsed.data.jobs).some(({ steps }) => steps.some((st) => st.run?.includes(`gh workflow run ${workflow}`)));
+}
+
 /**
- * True when a workflow runs shepherd's review on pull requests: a step that runs `shepherd gate` from the package, or
+ * True when a workflow runs shepherd's review on pull requests, itself or when another workflow starts it: a step that runs `shepherd gate` from the package, or
  * from a checkout of shepherd's repository. The word "gate" alone is not enough.
  */
 export function runsGate(text: string): boolean {
@@ -32,7 +52,7 @@ export function runsGate(text: string): boolean {
 
   if (!parsed.success) return false;
 
-  if (!parsed.data.on.some((t) => t === "pull_request" || t === "pull_request_target")) return false;
+  if (!parsed.data.on.some((t) => PR_EVENTS.includes(t) || t === "workflow_dispatch")) return false;
 
   const gateCall = /(@jagreehal\/shepherd\S*|\bshepherd|\/src\/bin\.ts)"?\s+gate\b/;
 
@@ -47,6 +67,9 @@ const Workflow = z.object({
   on: z.union([z.string().transform((t) => [t]), z.array(z.string()), z.record(z.string(), z.unknown()).transform((o) => Object.keys(o))]),
   jobs: z.record(z.string(), z.object({ steps: z.array(z.object({ uses: z.string().optional(), run: z.string().optional(), with: z.object({ repository: z.string().optional(), path: z.string().optional() }).passthrough().optional() }).passthrough()).default([]) }).passthrough()),
 });
+
+/** GitHub Actions' own App id: a rule that names it accepts the check from every workflow. */
+const ACTIONS_APP = 15368;
 
 const CLAUDE_MODELS = /^(haiku|sonnet|opus|fable)$|^claude-/;
 
@@ -154,7 +177,8 @@ export function doctor(bundleRoot: string, home: string, repo: string, personal:
   if (!models.length) add("models", "ok", "no ladder set: the harness's own (shepherd models)");
 
   const workflows = attempt(() => run("git", ["-C", repo, "ls-tree", "--name-only", "-r", defaultBranchRef(repo), ".github/workflows/"]));
-  const gate = (workflows instanceof Error ? [] : workflows.split("\n").filter(Boolean)).find((f) => runsGate(read(f) ?? ""));
+  const files = workflows instanceof Error ? [] : workflows.split("\n").filter(Boolean);
+  const gate = files.find((f) => runsGate(read(f) ?? ""));
 
   if (!gate) {
     add("review workflow", "warn", "no default-branch workflow runs shepherd's review on pull requests, so nothing sets the shepherd check", "shepherd workflows, then add the model key");
@@ -162,28 +186,77 @@ export function doctor(bundleRoot: string, home: string, repo: string, personal:
     return checks;
   }
 
-  add("review workflow", "ok", `${gate} runs shepherd's review on pull requests`);
+  const text = read(gate) ?? "";
+  const { environment, statusApp } = workflowChoices(text);
+  const gh = ghIn(repo);
+
+  // A dispatched workflow runs from the default branch; one on `pull_request` runs as the pull request has it.
+  if (!/^ {2}workflow_dispatch:/m.test(text)) add("review workflow", "warn", `${gate} runs as each pull request has it, so a pull request can edit its own review`, "shepherd workflows --upgrade");
+  else if (files.some((f) => startsReview(read(f) ?? "", path.basename(gate)))) add("review workflow", "ok", `${gate} reviews pull requests from the default branch`);
+  else add("review workflow", "warn", `nothing starts ${gate} on a pull request`, "shepherd workflows --upgrade writes shepherd-trigger.yml");
+
   // Shepherd's workflows are guarded by people: CODEOWNERS on both directories, and a branch rule that requires them.
   const owners = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"].map((f) => read(f)).find((t) => t !== null) ?? null;
   const uncovered = owners === null ? ["/.shepherd/", "/.github/"] : uncoveredByOwners(owners);
 
-  if (uncovered.length) add("code owners", "warn", `${owners === null ? "no CODEOWNERS file" : "CODEOWNERS does not cover"}: ${uncovered.join(" and ")} can change without a named person's review`, `add to .github/CODEOWNERS: ${uncovered.map((d) => `${d} @your-team`).join(", ")}`);
-  else add("code owners", "ok", "CODEOWNERS covers /.shepherd/ and /.github/");
+  // Where the author settles their own escalations there is no second person for either rule to name.
+  const alone = ReviewsOwn.safeParse(attempt(() => parse(read(TEAM_FILES[0]!) ?? ""))).success;
+
+  if (uncovered.length && !alone) add("code owners", "warn", `${owners === null ? "no CODEOWNERS file" : "CODEOWNERS does not cover"}: ${uncovered.join(" and ")} can change without a named person's review`, `add to .github/CODEOWNERS: ${uncovered.map((d) => `${d} @your-team`).join(", ")}`);
+  else add("code owners", "ok", uncovered.length ? "not needed: review.author_can_accept lets the author decide" : "CODEOWNERS covers /.shepherd/ and /.github/");
   const branch = attempt(() => run("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], repo).trim());
   // A ruleset is readable with read access; classic protection needs admin, so either saying yes is enough.
   const required = branch instanceof Error ? null : [`repos/{owner}/{repo}/rules/branches/${branch}`, `repos/{owner}/{repo}/branches/${branch}/protection`].some((api) => /true/.test(String(attempt(() => run("gh", ["api", api, "--jq", '[.. | objects | (.require_code_owner_review?, .require_code_owner_reviews?) | select(. != null)] | any'], repo)))));
 
-  if (!required) add("code owner review", "warn", `"Require review from Code Owners" is off for the default branch${branch instanceof Error ? ", or gh cannot read it" : " (or gh cannot read it)"}: CODEOWNERS only suggests reviewers until it is on`, "turn on Require review from Code Owners in the default branch's rule or ruleset");
+  if (alone) {
+    if (required) add("code owner review", "warn", "the default branch requires a code owner's review, which GitHub never takes from a pull request's own author", "working alone, turn off Require review from Code Owners");
+    else add("code owner review", "ok", "not needed: review.author_can_accept lets the author decide");
+    const pushers = gh(["api", "repos/{owner}/{repo}/collaborators?permission=push", "--jq", "length"]);
+
+    if (pushers.ok && Number(pushers.out) > 1) add("author can accept", "warn", `${pushers.out.trim()} people can push, and review.author_can_accept lets each settle an escalation of their own pull request`, "remove review.author_can_accept, so someone else approves");
+  } else if (!required) add("code owner review", "warn", `"Require review from Code Owners" is off for the default branch${branch instanceof Error ? ", or gh cannot read it" : " (or gh cannot read it)"}: CODEOWNERS only suggests reviewers until it is on`, "turn on Require review from Code Owners in the default branch's rule or ruleset");
   else add("code owner review", "ok", "the default branch requires a code owner's review");
-  // The first review fails on a missing key, so check for it before anyone opens a PR. An environment's secrets are
-  // not listed here, hence a warning.
+  const slug = attempt(() => run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], repo).trim());
+
+  // The environment is what keeps the keys from a workflow someone pushes to another branch.
+  if (!environment) add("key environment", "warn", `${gate} names no GitHub environment, so any branch's workflow can read the model key`, "shepherd workflows --upgrade, then shepherd init");
+  else if (!(branch instanceof Error) && !(slug instanceof Error)) {
+    const lock = environmentLock(gh, slug, environment, branch);
+
+    if (lock === "locked") add("key environment", "ok", `only ${branch} can use "${environment}"`);
+    else add("key environment", "warn", lock === "unreadable" ? `cannot read the "${environment}" environment` : lock === "missing" ? `there is no "${environment}" environment` : `"${environment}" is not limited to ${branch}, so another branch or tag may read its secrets`, `Settings > Environments > ${environment} > Deployment branches and tags: choose Selected branches and tags, and add only ${branch}${lock === "missing" || lock === "open" ? ", or run shepherd init" : ""}`);
+  }
+
+  // The first review fails on a missing key, so check for it before anyone opens a PR.
+  const listed = (...scope: string[]) => {
+    const r = gh(["secret", "list", "--json", "name", "--jq", ".[].name", ...scope]);
+
+    return r.ok ? r.out.split("\n") : null;
+  };
+
   const loop = policy.models.loop?.value ?? "";
   const key = loop ? providerKeyEnv(loop) : null;
-  const secrets = key ? attempt(() => run("gh", ["secret", "list", "--json", "name", "--jq", ".[].name"], repo)) : null;
+  const onRepo = key ? listed() : null;
+  const inEnvironment = key && environment ? listed("--env", environment) : null;
+  const set = key && (environment ? `gh secret set ${key} --env ${environment}` : `gh secret set ${key}`);
 
-  if (key && !(secrets instanceof Error) && secrets !== null) {
-    if (secrets.split("\n").includes(key)) add("model key", "ok", `${key} is set for ${loop}`);
-    else add("model key", "warn", `${key} is not a repository secret, so ${loop} cannot run (fine if a GitHub environment holds it)`, `gh secret set ${key}`);
+  if (key && set && onRepo) {
+    const exposed = onRepo.includes(key);
+
+    if (inEnvironment?.includes(key)) {
+      if (exposed) add("model key", "warn", `${key} is in "${environment}" and also a repository secret, which any branch's workflow can read`, `gh secret delete ${key}`);
+      else add("model key", "ok", `${key} is set in "${environment}" for ${loop}`);
+    } else if (exposed && environment) add("model key", "warn", `${key} is a repository secret, which any branch's workflow can read`, `${set}, then gh secret delete ${key}`);
+    else if (exposed) add("model key", "ok", `${key} is set for ${loop}`);
+    else add("model key", "warn", `${key} is not set, so ${loop} cannot run`, set);
+  }
+
+  // With the App, the branch rule must name it: a rule that takes the check from anyone makes the signature worth nothing.
+  if (statusApp && !(branch instanceof Error)) {
+    const sources = [`repos/{owner}/{repo}/rules/branches/${branch}`, `repos/{owner}/{repo}/branches/${branch}/protection`].flatMap((api) => gh(["api", api, "--jq", '.. | objects | select(.context? == "shepherd") | (.integration_id // .app_id // "any")']).out.split("\n").filter((l) => /^(any|-?\d+)$/.test(l)));
+
+    if (sources.some((s) => Number(s) > 0 && Number(s) !== ACTIONS_APP)) add("check source", "ok", "the branch rule takes the shepherd check only from your GitHub App");
+    else add("check source", "warn", `${sources.length ? "the branch rule takes the shepherd check from any source" : "no readable branch rule requires the shepherd check"}, so another workflow could set it`, "require the shepherd check in the default branch's rule, with your GitHub App as its expected source");
   }
 
   const last = attempt(() => run("gh", ["run", "list", "--workflow", path.basename(gate), "--limit", "30", "--json", "conclusion,status,url", "--jq", "[.[] | select(.conclusion != \"skipped\")][0] // empty | [.status, .conclusion, .url] | @tsv"], repo).trim());

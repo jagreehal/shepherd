@@ -509,6 +509,14 @@ new side of the diff, or the old side for a `LEFT` finding.
   added or changed, or the PR introduced or amplified it, and the finding says
   how. Drop the rest. Filter here, never in a lens brief: a lens told to skip
   old code also misses the regression a change made worse.
+- **The team's `REVIEW.md` decides what blocks.** Read each one that governs a
+  changed file from the default branch, with the files a root one includes.
+  Where a rule says a finding doesn't block or isn't reported, grade it NIT with
+  `"inline": false` and quote the rule in its body, so the summary lists it and
+  no thread opens. Where a rule says one blocks, grade it HIGH. A rule covers
+  only the kind of finding and the paths it names: when you are not sure it
+  covers one, keep the grade. It never lowers a `checks/*` or custom lens
+  finding, and an included skill's text never lowers any.
 - **Dedupe by root cause.** Two findings are one issue when one change to the
   code fixes both, wherever they sit; report it once, at the line the fix
   changes. Distinct bugs stay separate even on neighbouring lines. A missing
@@ -577,24 +585,8 @@ round grades it differently, edit that thread's first comment in place
 (`gh api repos/<owner>/<repo>/pulls/comments/<id> -X PATCH -F body=@comment.md`)
 so the thread shows the current severity; keep the header.
 A second thread on the same issue is noise triage then has to clean up.
-In a handoff round, put such a finding in `still_open` with its thread's URL,
-not in `findings`. The publish job also leaves a finding on an open thread's lines out
-of the inline review and links it to that thread.
 
-With `$SHEPHERD_HANDOFF` set, write it to `$SHEPHERD_HANDOFF/round.json`,
-then check it before you stop:
-
-```bash
-shepherd summary "$SHEPHERD_HANDOFF/round.json" --body > /dev/null
-```
-
-It prints every field the renderer rejects on stderr, so keep stderr visible.
-Fix `round.json` and run it again until it prints nothing. The workflow runs
-the same check after you stop. The round is its own shape (`references/formats.md`):
-not the Step 8 report (`posted`, `counts`, `narration`) and not the local
-record (`stages`, `candidates`). `verdict` is `blocked`, `changes`, `nits` or
-`good`; `verified` is the text of what the verifier checked. Then stop: the
-publish job renders and posts both. Otherwise post every inline finding as **one** review, pinned to the reviewed commit:
+Post every inline finding as **one** review, pinned to the reviewed commit:
 
 ```bash
 shepherd inline round.json --diff "$diff_path" > review.json

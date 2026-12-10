@@ -34,7 +34,7 @@
 // shepherd ci-log <log>                             (JSON: a failed job log's error lines, and a window on the last error)
 // shepherd eval run <cases-dir> --config <label> [--repeat <n>] [--out <dir>] -- <agent command>...  (review each case, keep each run)
 // shepherd eval score <runs-dir> [--cases <dir>] [--json]  (precision and recall per configuration, dev and held-out apart)
-// shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>]  (write .github/workflows/shepherd.yml and the reviewer's policy)
+// shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>] [--status-app] [--ci-fix]  (write shepherd.yml, shepherd-trigger.yml and the reviewer's policy)
 // shepherd notify --pr <n> --repo <owner/repo> --head <sha> --state success|failure|pending|error --file <description.txt>
 // shepherd trace flush --pr <n> --repo <owner/repo> --head <sha> --outcome <how it ended> [--base <sha>] [--ci-run <id> --ci-attempt <n>] [--related <traceparent>]...
 //
@@ -69,7 +69,7 @@ import { prInterdiff, prStack } from "./stack.ts";
 import { flush, recordEvent, traceFile } from "./trace.ts";
 import { compareDiff, issueComments, latestVerdict, listReviews, reviewThreads as prThreads, withBudget, withDeadline } from "../gate/src/github.ts";
 import { useSettings } from "../gate/src/config.ts";
-import { loadPolicy as reviewerPolicy, readTrusted, shepherdModel } from "../gate/src/policy.ts";
+import { loadPolicy as reviewerPolicy, readTrusted, shepherdModel, workflowChoices } from "../gate/src/policy.ts";
 import { approvedDiffUnchanged } from "../gate/src/retention.ts";
 import { githubSetup, KEY_MODELS, modelProblem, pickModel } from "./setup.ts";
 import { type PrFacts, prStatus } from "./status.ts";
@@ -142,7 +142,7 @@ const USAGE = `usage: shepherd install   [--project | --target <dir>] [--link] [
        shepherd eval export <case-id> <dir>
        shepherd eval import <case-id> <comments.json> --config <label> --login <reviewer> [--cost <usd>] [--duration-ms <n>]
        shepherd model-id <provider:model | provider/model>
-       shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>]
+       shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>] [--status-app] [--ci-fix]
        shepherd working --pr <n> --repo <owner/repo> [--head <sha>]
        shepherd notify --pr <n> --repo <owner/repo> --head <sha> --state success|failure|pending|error --file <description.txt>`;
 
@@ -160,6 +160,8 @@ const { values: opts, positionals } = parseArgs({
     description: { type: "string" },
     global: { type: "boolean", default: false },
     model: { type: "string" }, // lens add: the lens's model; init, workflows: the session model, written to models.loop
+    "status-app": { type: "boolean", default: false }, // workflows: a GitHub App signs the shepherd check
+    "ci-fix": { type: "boolean", default: false }, // workflows: add shepherd-fix.yml, which a `/fix` comment starts
     environment: { type: "string" }, // workflows: the GitHub environment whose secrets hold the model keys
     upgrade: { type: "boolean", default: false }, // workflows: rewrite existing workflows from the current templates
     since: { type: "string" },
@@ -444,7 +446,7 @@ if (command === "install") {
 
     const found = verdict ? findings(verdict) : [];
 
-    const notes = verdict ? verdict.notes.map((n) => `- ${n} (not blocking)`) : [];
+    const notes = verdict ? [...verdict.notes.map((n) => `- ${n} (not blocking)`), ...verdict.waived.map((w) => `- ${w.finding} (not blocking, by ${w.source})`)] : [];
 
     console.log(opts.json ? JSON.stringify(verdict, null, 2) : [...(found.length ? found : [verdict ? "no findings" : "no change to review"]), ...notes].join("\n"));
 
@@ -535,7 +537,7 @@ if (command === "install") {
   }
 
   // The one workflow and the reviewer's policy. No --model: the reviewer reads models.loop, so a later --model moves it.
-  const gateArgs = ["init", ...(opts.upgrade ? ["--upgrade"] : []), ...(opts.environment ? ["--environment", opts.environment] : []), ...(opts["aws-region"] ? ["--region", opts["aws-region"]] : [])];
+  const gateArgs = ["init", ...(opts.upgrade ? ["--upgrade"] : []), ...(opts.environment ? ["--environment", opts.environment] : []), ...(opts["aws-region"] ? ["--region", opts["aws-region"]] : []), ...(opts["status-app"] ? ["--status-app"] : []), ...(opts["ci-fix"] ? ["--ci-fix"] : [])];
 
   if (spawnSync(process.execPath, [ENTRY, "gate", ...gateArgs], { cwd: repoRoot, stdio: "inherit" }).status !== 0) process.exitCode = 1;
 
@@ -610,7 +612,7 @@ if (command === "install") {
     writeFileSync(file, `${schemaLine(bundleVersion())}\n# shepherd team policy. Presets: review-only (fixes.mode suggest), local-fix (local), push.\n${stringify(config)}`);
     console.log(`wrote ${TEAM_FILES[0]}${preset ? ` (preset ${preset})` : ""}${opts.model ? ` with models.loop ${opts.model}` : ""}${legacy ? ` from ${TEAM_FILES[1]} (delete it: ${TEAM_FILES[0]} now wins)` : ""}`);
 
-    if (legacy && !opts.preset && !seed.fixes) console.log(`${TEAM_FILES[1]} pushed fixes; this policy starts review-only. To keep pushing: rm ${TEAM_FILES[0]} && shepherd init --preset push`);
+    if (legacy && !opts.preset && !seed.fixes) console.log(`this policy starts review-only. To push fixes: rm ${TEAM_FILES[0]} && shepherd init --preset push`);
 
     // After the file exists, so a pack named by --from counts as already providing its lenses.
     if (opts.stacks) addStackLenses(file);
@@ -644,9 +646,12 @@ if (command === "install") {
 
   const secrets = (pick?.key ? [pick.key] : []).map((name) => ({ name, value: process.env[name]?.trim() || undefined }));
 
-  const view = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { cwd: repoRoot, encoding: "utf8" });
-  const repo = view.status === 0 ? view.stdout.trim() : "";
-  const ask = () => opts.yes || (process.stdin.isTTY === true && /^(y|yes|)$/i.test((prompt(`\nOn ${repo}: set ${secrets.map((x) => x.name).join(" and ")}? [Y/n]`) ?? "n").trim()));
+  const view = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner,defaultBranchRef", "--jq", '.nameWithOwner + " " + .defaultBranchRef.name'], { cwd: repoRoot, encoding: "utf8" });
+  const [repo = "", branch = ""] = view.status === 0 ? view.stdout.trim().split(" ") : [];
+  // The environment the workflow on disk names: one kept from before environments reads a repository secret.
+  const { environment } = workflowChoices(readFileSync(path.join(repoRoot, ".github/workflows/shepherd.yml"), "utf8"));
+  const place = environment ? ` in the "${environment}" environment, which only ${branch} can use` : "";
+  const ask = () => opts.yes || (process.stdin.isTTY === true && /^(y|yes|)$/i.test((prompt(`\nOn ${repo}: set ${secrets.map((x) => x.name).join(" and ")}${place}? [Y/n]`) ?? "n").trim()));
   const todo: string[] = [];
 
   if (repo && secrets.length && ask()) {
@@ -656,11 +661,11 @@ if (command === "install") {
       return { ok: r.status === 0, out: r.stdout ?? "" };
     };
 
-    const done = githubSetup(gh, { repo, secrets });
+    const done = githubSetup(gh, { repo, secrets, environment, branch });
 
     for (const line of done.lines) console.log(line);
     todo.push(...done.todo);
-  } else todo.push(...secrets.map((x) => `gh secret set ${x.name}`));
+  } else todo.push(...secrets.map((x) => `gh secret set ${x.name}${environment ? ` --env ${environment}` : ""}`));
 
   // Committing is the user's, like any change: one command, on a branch of their choosing.
   const fixMode = resolved.fixes.value.mode;
@@ -670,6 +675,10 @@ if (command === "install") {
   console.log(`\nmode      ${fixMode}: ${MODES[fixMode]} (fixes.mode in ${TEAM_FILES[0]})`);
   console.log(`commit    ${changed.length ? changed.join(", ") : "nothing new"}`);
   console.log(`missing   ${todo.length ? todo.join("; ") : "nothing"}`);
+
+  const pushers = repo ? spawnSync("gh", ["api", `repos/${repo}/collaborators?permission=push`, "--jq", "length"], { cwd: repoRoot, encoding: "utf8" }).stdout?.trim() : "";
+
+  if (pushers === "1" && !/^\s+author_can_accept:/m.test(readFileSync(file, "utf8"))) console.log(`alone     only you can push here, and GitHub won't take your approval of your own pull request: set review.author_can_accept: true in ${TEAM_FILES[0]} to settle an escalation with /approve`);
   console.log(["", "Next", ...(changed.length ? ["  git add .shepherd .github/workflows && git commit -m 'Set up shepherd', then open a PR and merge it"] : []), "  shepherd doctor        once merged: checks the workflows and the model key on GitHub", "  shepherd review <pr>   on any PR, then shepherd status <pr>"].join("\n"));
 
 } else if (command === "working" && opts.pr && opts.repo) {

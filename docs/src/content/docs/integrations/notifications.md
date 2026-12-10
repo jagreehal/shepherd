@@ -9,7 +9,7 @@ Shepherd can post each review verdict to a webhook, such as a Slack channel or a
 
 **1. Set the webhook secret**
 
-Add `SHEPHERD_NOTIFY_WEBHOOK` as a repository secret. See [Environment and credentials](/shepherd/reference/environment/) for the other secrets the review reads.
+Add `SHEPHERD_NOTIFY_WEBHOOK` as a secret in the workflow's GitHub environment, `shepherd` unless you named another. See [Environment and credentials](/shepherd/reference/environment/) for the other secrets the review reads.
 
 **2. Pick the verdicts**
 

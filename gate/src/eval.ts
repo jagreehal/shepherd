@@ -13,7 +13,7 @@ import { z } from "zod";
 import { setting } from "./config.ts";
 import type { PR } from "./github.ts";
 import { linkedRuleFlags, readHouseRules } from "./house-rules.ts";
-import { reviewFileStandards } from "./inline.ts";
+import { checkWaived, reviewFileStandards } from "./inline.ts";
 import { leadsAt } from "./leads.ts";
 import { loadGuidance, loadPolicy, scrutinyFlags } from "./policy.ts";
 import { assured, diffCut, readAll, review, reviewers, type Backend } from "./reviewer.ts";
@@ -56,6 +56,7 @@ export const Run = z.object({
   /** The optional findings, so a case can check a REVIEW.md cap was honoured. Absent in another reviewer's record. */
   notes: z.array(z.string()).default([]),
   standards: z.array(z.string()).default([]),
+  waived: z.array(z.string()).default([]),
   costUsd: z.number().nullable(),
   durationMs: z.number(),
   /** Tokens and tool calls, so a model without a price in the policy can be priced from its published rates. */
@@ -188,12 +189,12 @@ export async function runCase(name: string, c: Case, backend: Backend, label: st
     };
 
     const llm = await review(backend, input, loadGuidance(dir, "main", rules), dir);
-    const outcome = readAll(assured({ verdict: llm.verdict, llm }), diffCut(diff), [llm]);
+    const outcome = checkWaived(readAll(assured({ verdict: llm.verdict, llm }), diffCut(diff), [llm]), rules);
     const found = reviewFileStandards(outcome.llm, rules);
 
-    return { case: name, label, verdict: outcome.verdict, model_verdict: llm.verdict, issues: found.issues, notes: found.notes, standards: found.standards.map((s) => s.finding), costUsd: llm.run?.costUsd ?? null, durationMs: Date.now() - started, inputTokens: llm.run?.inputTokens, outputTokens: llm.run?.outputTokens, toolCalls: llm.run?.toolCalls };
+    return { case: name, label, verdict: outcome.verdict, model_verdict: llm.verdict, issues: found.issues, notes: found.notes, standards: found.standards.map((s) => s.finding), waived: found.waived.map((w) => w.finding), costUsd: llm.run?.costUsd ?? null, durationMs: Date.now() - started, inputTokens: llm.run?.inputTokens, outputTokens: llm.run?.outputTokens, toolCalls: llm.run?.toolCalls };
   } catch (e) {
-    return { case: name, label, verdict: null, issues: [], notes: [], standards: [], costUsd: null, durationMs: Date.now() - started, error: String(e instanceof Error ? e.message : e).split("\n")[0] };
+    return { case: name, label, verdict: null, issues: [], notes: [], standards: [], waived: [], costUsd: null, durationMs: Date.now() - started, error: String(e instanceof Error ? e.message : e).split("\n")[0] };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
