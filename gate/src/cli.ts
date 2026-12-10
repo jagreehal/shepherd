@@ -16,8 +16,10 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { notify, notifyOn } from "./notify.ts";
 import { computeFamiliarity, ensureFullHistory, familiarityEvidence, type AuthorFamiliarity } from "./familiarity.ts";
-import { AUTOMATED_HEADER, issueComments, callTimeout, EVIDENCE_UNSEEN_MARKER, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, pinnedPacks, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
+import { addWorktree } from "./git-safe.ts";
+import { AUTOMATED_HEADER, issueComments, callTimeout, EVIDENCE_UNSEEN_MARKER, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, filesPeopleHold, openFindings, pinnedPacks, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
 import {
+  addedSecrets,
   DEFAULTS_DIR,
   denial,
   detectOwnership,
@@ -25,6 +27,7 @@ import {
   inFlightChecks,
   loadGuidance,
   installWorkflow,
+  REVIEW_ENVIRONMENT,
   workflowChoices,
   policyWithSettings,
   brand,
@@ -47,6 +50,7 @@ import {
   resolveTiers,
   shepherdModel,
   scrutinyFlags,
+  sensitiveAreas,
   suppressionFlags,
   testMarkerFlags,
   titleFlags,
@@ -54,19 +58,21 @@ import {
   type Policy,
   type ScopeBudget,
 } from "./policy.ts";
-import { linkedRuleFlags, promptRules, readHouseRules } from "./house-rules.ts";
+import { fixFindings } from "./fix.ts";
+import { houseRulesPrompt, linkedRuleFlags, promptRules, readHouseRules } from "./house-rules.ts";
 import { tryRetainApproval, type RetentionResult } from "./retention.ts";
 import { incrementalDiff } from "./delta.ts";
-import { addedLines, lineComments, reviewFileStandards } from "./inline.ts";
+import { checkWaived, lineComments, reviewFileStandards, threadRulings } from "./inline.ts";
 import { leadsAt } from "./leads.ts";
 import { explainFailure, failureText } from "./provider-errors.ts";
 import { catalogPrice } from "./prices.ts";
 import { beginReviewSpan, endReviewSpan, inReviewSpan, keyEnvFor, keySource, parseModelId, reviewMeasurements, summarizeRun, type ReviewAttributes } from "./llm.ts";
 import { configSummary, effectiveConfig, setting, useSettings, type Settings } from "./config.ts";
 import { egressRefusals } from "./isolated-cli.ts";
-import { advisable, assured, type Backend, combine, converged, diffCut, fenceFor, firstThatFits, inert, mergeRisk, readAll, type Combined, review, reviewers, secondOpinionNeeded, shortened, withAdvice, type LLMVerdict, type Opinion, type Reviewed } from "./reviewer.ts";
+import { advisable, assured, type Backend, combine, converged, diffCut, fenceFor, firstThatFits, heldForRules, inert, mergeRisk, oneLine, unseenFixes, readAll, type Combined, review, reviewers, secondOpinionNeeded, shortened, withAdvice, type LLMVerdict, type Opinion, type Reviewed } from "./reviewer.ts";
 import { flagged, riskSignals, type Signals } from "./signals.ts";
 import { approvedOn, stackedParent, wrongBase, type StackDeps, type WrongBase } from "./stack.ts";
+import { ghFetch, loadPolicy as loadTeamPolicy } from "../../src/config.ts";
 import { DEFAULT_LOOK, showWorkingNote } from "../../src/working.ts";
 import { evidenceSummary, ghStoryDeps, loadStoryEvidence, storyEvidenceRecord, weakenedCount, type StoryEvidence } from "./stories.ts";
 
@@ -88,7 +94,8 @@ const REVIEWER_WAIT_MS = 5 * 60_000; // how long to hold for an in-flight review
 const MAX_REVIEW_BODY = 60_000; // GitHub refuses a review body past 65,536 characters
 
 const USAGE = `usage: shepherd gate <pr-number> [--dry-run] [--post] [--label <name>] [--json <path>] [--policy-dir <dir>] [-v]
-       shepherd gate init [--model <id>] [--region <aws-region>] [--strict] [--environment <name>] [--aws-oidc] [--upgrade]
+       shepherd gate init [--model <id>] [--region <aws-region>] [--strict] [--environment <name>] [--aws-oidc] [--status-app] [--ci-fix] [--upgrade]
+       shepherd gate fix <pr-number> [--json <path>] [-v]
        shepherd gate config [--json] [--policy-dir <dir>]
        shepherd gate rule <template>`;
 
@@ -156,11 +163,14 @@ const { values: opts, positionals } = args({
     settle: { type: "string" }, // review: write the threads to resolve and the check here, for a job with no model keys
     verbose: { type: "boolean", short: "v", default: false },
     "aws-oidc": { type: "boolean", default: false }, // init: Bedrock through OIDC in the workflows
-    environment: { type: "string" }, // init: the GitHub environment whose secrets the review job reads
+    environment: { type: "string" }, // init: the GitHub environment whose secrets the review job reads; "shepherd" unless named
+    "status-app": { type: "boolean", default: false }, // init: a GitHub App signs the shepherd check
     model: { type: "string" }, // init: the reviewer model, written under review: in .shepherd/config.yml
     region: { type: "string" }, // init: the AWS region for Bedrock, written under review: in .shepherd/config.yml
     strict: { type: "boolean", default: false }, // init: write the policy that sends auth, secrets, migrations, infra, billing, API and toolchain changes to a human
     upgrade: { type: "boolean", default: false }, // init: rewrite existing workflows from this gate's templates, keeping their choices
+    "ci-fix": { type: "boolean", default: false }, // init: add the workflow a `/fix` comment starts
+    handoff: { type: "boolean", default: false }, // fix: the patch is for a job that pushes it, so the policy must say push
     "policy-dir": { type: "string" }, // a local run: read .shepherd/ files from this directory instead of the default branch
   },
 });
@@ -221,7 +231,6 @@ if (positionals[0] === "init") {
     // The one workflow is shepherd's, at the bundle root; the policy defaults are the gate's.
     const src = rel.startsWith(".github") ? path.join(DEFAULTS_DIR, "..", "templates", "shepherd.yml") : path.join(DEFAULTS_DIR, rel);
     const workflow = rel.startsWith(".github");
-    const ownJob = workflow;
 
     if (existsSync(dest) && !(workflow && opts.upgrade)) {
       console.log(`kept    ${rel}${workflow ? " (exists): run `shepherd gate init --upgrade` to update it" : ""}`);
@@ -231,18 +240,47 @@ if (positionals[0] === "init") {
     if (existsSync(dest)) {
       const before = readFileSync(dest, "utf8");
       const was = workflowChoices(before);
-      const after = installWorkflow(readFileSync(src, "utf8"), { awsOidc: opts["aws-oidc"] || was.awsOidc, environment: ownJob ? (opts.environment ?? was.environment) : was.environment, region: opts.region ?? was.region });
+      const after = installWorkflow(readFileSync(src, "utf8"), { awsOidc: opts["aws-oidc"] || was.awsOidc, environment: opts.environment ?? was.environment ?? REVIEW_ENVIRONMENT, region: opts.region ?? was.region, statusApp: opts["status-app"] || was.statusApp });
 
       if (after !== before) writeFileSync(dest, after);
       console.log(after === before ? `current ${rel}` : `upgraded ${rel} (${lineDiff(before, after)})`);
+
+      if (/vars\.(OPENAI_COMPATIBLE_BASE_URL|ANTHROPIC_BASE_URL|OTEL_EXPORTER_OTLP_ENDPOINT)/.test(before)) console.log("moved   endpoints to the policy: if you set the OPENAI_COMPATIBLE_BASE_URL, ANTHROPIC_BASE_URL or OTEL_EXPORTER_OTLP_ENDPOINT variable, write its value as provider.base_url, provider.anthropic_base_url or telemetry.endpoint under review: in .shepherd/config.yml");
       continue;
     }
 
     mkdirSync(path.dirname(dest), { recursive: true });
 
-    if (rel.startsWith(".github")) writeFileSync(dest, installWorkflow(readFileSync(src, "utf8"), { awsOidc: opts["aws-oidc"], environment: ownJob ? opts.environment : undefined, region: opts.region }));
+    if (rel.startsWith(".github")) writeFileSync(dest, installWorkflow(readFileSync(src, "utf8"), { awsOidc: opts["aws-oidc"], environment: opts.environment ?? REVIEW_ENVIRONMENT, region: opts.region, statusApp: opts["status-app"] }));
     else copyFileSync(src, dest);
     console.log(`created ${rel}`);
+  }
+
+  // The trigger starts shepherd.yml, so it goes beside one that can be started: a kept older workflow starts itself.
+  const installed = readFileSync(path.join(repoRoot, ".github/workflows/shepherd.yml"), "utf8");
+  const { environment, awsOidc, statusApp } = workflowChoices(installed);
+  const trigger = ".github/workflows/shepherd-trigger.yml";
+
+  if (/^ {2}workflow_dispatch:/m.test(installed)) {
+    const before = local(trigger);
+    const after = readFileSync(path.join(DEFAULTS_DIR, "..", "templates", "shepherd-trigger.yml"), "utf8");
+
+    if (before === null || opts.upgrade) writeFileSync(path.join(repoRoot, trigger), after);
+    console.log(before === null ? `created ${trigger}` : before === after ? `current ${trigger}` : opts.upgrade ? `upgraded ${trigger} (${lineDiff(before, after)})` : `kept    ${trigger} (exists): run \`shepherd gate init --upgrade\` to update it`);
+  }
+
+  // `/fix` is asked for once; later upgrades keep it current.
+  const fixer = ".github/workflows/shepherd-fix.yml";
+  const had = local(fixer);
+
+  if (had === null ? opts["ci-fix"] : true) {
+    // Both jobs hold a key the environment guards, as the App's do.
+    const after = installWorkflow(readFileSync(path.join(DEFAULTS_DIR, "..", "templates", "shepherd-fix.yml"), "utf8"), { environment, awsOidc, region: workflowChoices(installed).region, statusApp: true });
+
+    if (had === null || opts.upgrade) writeFileSync(path.join(repoRoot, fixer), after);
+    console.log(had === null ? `created ${fixer}` : had === after ? `current ${fixer}` : opts.upgrade ? `upgraded ${fixer} (${lineDiff(had, after)})` : `kept    ${fixer} (exists): run \`shepherd gate init --upgrade\` to update it`);
+
+    if (had === null) console.log(`\n\`/fix\` pushes as your GitHub App: give it Contents write on this repository, and set the SHEPHERD_APP_CLIENT_ID variable and the SHEPHERD_APP_PRIVATE_KEY secret${environment ? ` in the "${environment}" GitHub environment` : ""}. It runs once fixes.mode is push in ${CONFIG_FILE}.`);
   }
 
   // Workflows from before shepherd was one reviewer: shepherd.yml does their work now, and two reviewers would post.
@@ -250,14 +288,17 @@ if (positionals[0] === "init") {
 
   if (legacy.length) console.log(`\nDelete ${legacy.map((f) => `.github/workflows/${f}`).join(", ")}: .github/workflows/shepherd.yml replaces ${legacy.length === 1 ? "it" : "them"}.`);
 
-  const key = opts["aws-oidc"] ? "nothing: under OIDC set the AWS_ROLE_ARN variable instead, naming a role that can invoke Bedrock" : `your provider key as the ${keyEnvFor(model)} secret`;
+  const where = environment ? ` in the "${environment}" GitHub environment` : "";
+  const key = awsOidc ? `nothing: under OIDC set the AWS_ROLE_ARN variable instead, naming a role that can invoke Bedrock and trusts repo:<owner>/<repo>${environment ? `:environment:${environment}` : ":ref:refs/heads/<default branch>"}` : `your provider key as the ${keyEnvFor(model)} secret${where}`;
 
   console.log(`\nNext: add ${key}, then merge. The model is SHEPHERD_MODEL, else review.model, else models.loop, in .shepherd/config.yml; every other setting lives under review: there. Run \`shepherd gate config\` to see what is in effect.`);
 
   if (priced) console.log(`Priced ${priced.key} at $${priced.price.inputPer1M} in / $${priced.price.outputPer1M} out per 1M tokens (${priced.price.source}, ${priced.price.as_of}) in .shepherd/config.yml: edit it to your region's or contract's rate.`);
   else if (!policyExists) console.log(`No list price found for ${model}: add one under review.pricing in .shepherd/config.yml (with as_of and source), or the $ budget stays inactive and only the token ceiling applies.`);
 
-  if (opts.environment) console.log(`The review job runs in the "${opts.environment}" environment: create it (no protection rules) and put the model key there as an environment secret, not repository secrets.`);
+  if (environment) console.log(`The "${environment}" environment should allow only the default branch, so no other branch's workflow can read the key. \`shepherd init\` sets that up; \`shepherd doctor\` checks it.`);
+
+  if (statusApp) console.log(`The check is signed by your GitHub App: install one with Commit statuses write on this repository, then set the SHEPHERD_APP_CLIENT_ID variable and the SHEPHERD_APP_PRIVATE_KEY secret${where}, and make the branch rule's "shepherd" check expect that App.`);
   console.log(`\nThe gate reads its policy from the default branch, so whoever can merge there decides what it approves. Suggested .github/CODEOWNERS entries (replace @your-team):\n\n/.shepherd/  @your-team\n/.github/   @your-team\n\nThen turn on "Require review from Code Owners" for the default branch.\n`);
   console.log("Optional alerts: add the SHEPHERD_NOTIFY_WEBHOOK secret (Slack or any JSON endpoint) for refused, escalated and failed reviews.");
   process.exit(0);
@@ -301,7 +342,7 @@ if (opts["policy-dir"]) {
   console.log(`policy: .shepherd/ files from ${opts["policy-dir"]} first, then the default branch (local run, nothing posted)`);
 }
 
-const prNumber = Number(positionals[0]);
+const prNumber = Number(positionals[0] === "fix" ? positionals[1] : positionals[0]);
 
 if (!prNumber) {
   console.error(USAGE);
@@ -329,6 +370,11 @@ if (opts.post && process.env.GITHUB_EVENT_NAME === "issue_comment" && process.en
 }
 
 const me = process.env.SHEPHERD_BOT_LOGIN || whoami(); // the login our verdicts post under; excluded from the prompt and swept for stale approvals
+
+if (positionals[0] === "fix") {
+  await fixPR(prNumber);
+  process.exit(0);
+}
 
 opts.label ||= setting("label") || undefined; // the flag; the policy's label is added once it loads
 
@@ -376,7 +422,10 @@ if (opts.post) {
       if (opts.json) writeFileSync(opts.json, scrubJson(evidence));
 
       // The approval carries to this head: the diff it reviewed is unchanged.
-      setCheck(retention.pr.repo, retention.pr.headSha, checkFor("APPROVED", "", planThreads(reviewThreads(retention.pr.repo, retention.pr.number, repoRoot), [], null, me).open), repoRoot);
+      const check = checkFor("APPROVED", "", planThreads(reviewThreads(retention.pr.repo, retention.pr.number, repoRoot), [], [], retention.pr.headSha, me).open);
+
+      if (opts.settle) writeFileSync(opts.settle, JSON.stringify({ head: retention.pr.headSha, retire: [], check, verdict: "APPROVED" }));
+      else setCheck(retention.pr.repo, retention.pr.headSha, check, repoRoot);
 
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### gate: APPROVED on #${retention.pr.number}, kept\n\nApproval #${retention.approval.reviewId} kept: the PR diff is unchanged.\n`);
       await beginReviewSpan(STARTED); // retention kept only after trustedPolicy loaded the policy's settings
@@ -410,10 +459,13 @@ if (opts.post && opts.settle) writeFileSync(opts.settle, JSON.stringify({ head: 
 const skip = (why: string) => {
   console.log(`${why}; nothing to review`);
 
-  if (opts.settle) rmSync(opts.settle, { force: true });
-
   // The check went pending above: a skipped head says why it was not reviewed, never that a review is running.
-  if (opts.post) setCheck(pr.repo, pr.headSha, { state: "pending", description: `not reviewed: ${why}` }, repoRoot);
+  const check = { state: "pending" as const, description: `not reviewed: ${why}` };
+
+  if (opts.post) setCheck(pr.repo, pr.headSha, check, repoRoot);
+
+  // Settled too: with a GitHub App signing the check, only the settle job can withdraw the approval it signed earlier.
+  if (opts.post && opts.settle) writeFileSync(opts.settle, JSON.stringify({ head: pr.headSha, retire: [], check, verdict: "SKIPPED" }));
   process.exit(0);
 };
 
@@ -439,7 +491,7 @@ try {
 
 const trustedRef = `origin/${pr.defaultBranch}`;
 
-const { policy, missing: inherited, backends, summary } = trustedPolicy(trustedRef);
+const { policy, missing: inherited, unread: inheritedUnread, backends, summary } = trustedPolicy(trustedRef);
 
 await beginReviewSpan(STARTED); // telemetry settings may come from the policy, so the span opens here, backdated
 
@@ -522,7 +574,7 @@ const flags = titleFlags(policy, pr.title, gated.denied);
 
 const rules = ruleFlags(policy, pr.files.map((f) => f.filename), (rel) => readTrusted(repoRoot, rel, trustedRef), pinnedPacks(repoRoot));
 
-for (const m of [...inherited, ...rules.missing]) console.error(`rule pack skipped (not on the default branch or the pinned commit, or no rules under ## Review): ${m}`);
+for (const m of [...inherited, ...rules.missing]) console.error(`team rules not applied: ${m}`);
 
 // The house rules for the directories this PR touches, read once from the default branch: the reviewer's prompt, the
 // files the full review lists as applied, and the flag on an edit to a file they link to.
@@ -715,7 +767,7 @@ if (opts["dry-run"]) {
     }
 
     // Checked on the combined verdict: a disagreement has already escalated, and only an approval can be held back.
-    outcome = readAll(assured(outcome), diffCut(pr.diff), opinion ? [llm, opinion] : [llm]);
+    outcome = checkWaived(readAll(assured(outcome), diffCut(pr.diff), opinion ? [llm, opinion] : [llm]), houseRules);
     verdict = VERDICT_OF[outcome.verdict];
     llm = reviewFileStandards({ ...llm, ...outcome.llm }, houseRules);
     body = llm.reasoning;
@@ -734,11 +786,21 @@ if (opts["dry-run"]) {
 // Only a model's refusal counts toward the cap.
 if (llm) ({ verdict, body } = converged({ verdict, body }, rounds));
 
+({ verdict, body } = heldForRules({ verdict, body }, [...inheritedUnread, ...rules.unread]));
+
 const weakened = weakenedCount(stories);
 
 if (verdict === "APPROVED" && weakened > 0) {
   verdict = "ESCALATE";
   body = `This PR's test run checks less than the base branch's: ${weakened} scenario${weakened === 1 ? "" : "s"} removed, newly skipped, or making fewer steps or assertions (the \`weakened\` findings in the test evidence report). The reviewer would approve, but a check that got weaker is a person's call: confirm the behaviour it covered was meant to change, or restore the check.\n\n${body}`;
+}
+
+// Shepherd never approves code it wrote: a person reads a `/fix` commit first, and a later push keeps their word for it.
+const unseen = verdict === "APPROVED" ? unseenFixes(pr, policy.author_can_accept ?? false, (who) => TRUSTED_ASSOCIATIONS.has(effectiveAssociation("NONE", () => permissionOf(pr.repo, who, repoRoot)))) : [];
+
+if (unseen.length) {
+  verdict = "ESCALATE";
+  body = `Shepherd wrote part of this PR: ${unseen.map((s) => s.slice(0, 7)).join(", ")}, from a \`/fix\` comment. The review passes, but a person reads code shepherd wrote before it merges.\n\n${body}`;
 }
 
 // A stacked PR's approval waits on its parent: merged first, it would land the parent's code with it.
@@ -747,9 +809,13 @@ if (verdict === "APPROVED" && pr.stack && !parentApproved(pr.repo, pr.stack)) {
   body = `This PR's own change passes review. Approval waits on #${pr.stack.parent}, the PR it is stacked on, which is not approved on its current head (${pr.stack.parentHead.slice(0, 7)}): merged first, this PR would land #${pr.stack.parent}'s code too. Comment \`/gate\` here once #${pr.stack.parent} is approved or merged.\n\n${body}`;
 }
 
+if (verdict === "ESCALATE" && policy.author_can_accept) body = `${body}\n\nOn your own pull request, submit a review that says only \`/approve\` to accept this head.`;
+
 console.log(scrub(`\n${verdict}: ${body}`));
 
 if (llm?.issues.length) console.log(scrub(llm.issues.map((i) => `  - ${i}`).join("\n")));
+
+for (const t of [...(llm?.threads ?? []), ...(opinion?.threads ?? [])]) console.log(scrub(`  earlier finding ${t.id}: ${t.status}, ${t.evidence}`));
 
 if (llm?.next_steps) console.log(scrub(`next: ${llm.next_steps}`));
 
@@ -811,10 +877,11 @@ if (opts.post) {
   // A stacked review reads the delta over its parent, and GitHub anchors comments to the PR's own diff.
   const anchors = pr.stack ? [] : lineComments(verdict, llm, pr.diff, { blocking: grade, standard: `${branded.fix} **Coding standard**` }, (t) => inert(withoutComments(t)));
   // Read before posting: a finding that is an open thread's again posts nothing new, and the thread stays.
-  const plan = planThreads(reviewThreads(pr.repo, pr.number, repoRoot), anchors, delta ? addedLines(delta.diff) : null, me);
   // A gate denial or an ERROR reviewed nothing new, so it settles no thread.
-  const retire = llm && verdict !== "ERROR" ? plan.retire : [];
-  const check = checkFor(verdict, body, plan.open + plan.retire.length - retire.length);
+  const rulings = llm && verdict !== "ERROR" ? threadRulings(pr.openFindings ?? [], opinion ? [llm, opinion] : [llm]) : [];
+  const plan = planThreads(reviewThreads(pr.repo, pr.number, repoRoot), anchors, rulings, pr.headSha, me);
+  const { retire } = plan;
+  const check = checkFor(verdict, body, plan.open, policy.author_can_accept);
   const posted = postVerdict(pr, verdict, fitBody(pr, verdict, body, llm, opinion, gated.gates), post, plan.post);
   // Terminal sweep: an older run's approval can land after this run's startup sweep. Dismiss every
   // approval of ours that is off the live head, or on it but from a run that started before this
@@ -923,7 +990,7 @@ function trustedPolicy(ref: string): Inherited & { backends: Backend[]; summary:
   const unresolved = wanted.filter((w) => /^[a-z][a-z0-9-]*$/.test(w) && !tiers.tiers[w] && !w.startsWith("claude-"));
   const summary = `reviewers: ${backends.map((b, i) => `${b === "api" ? `api (${setting("model")}, ${keySource(setting("model"))})` : b}${wanted[i] && wanted[i] !== tiers.models[i] ? ` (tier ${wanted[i]})` : ""}`).join(", ")}`;
 
-  return { policy: tiers.policy, missing: [...inherited.missing, ...tiers.missing, ...unresolved.map((w) => `no shepherd tier named ${w}`)], backends, summary };
+  return { policy: tiers.policy, missing: [...inherited.missing, ...tiers.missing, ...unresolved.map((w) => `no shepherd tier named ${w}`)], unread: inherited.unread, backends, summary };
 }
 
 function whoami(): string {
@@ -959,7 +1026,7 @@ function showNote(repo: string, number: number, head: string): void {
 function checkoutAtHead(sha: string): string {
   if (git("rev-parse", "HEAD") === sha && git("status", "--porcelain") === "") return repoRoot;
   const dir = mkdtempSync(path.join(tmpdir(), "gate-head-"));
-  git("worktree", "add", "--detach", "-q", dir, sha);
+  addWorktree(repoRoot, dir, sha);
   process.on("exit", () => {
     try {
       git("worktree", "remove", "--force", dir);
@@ -1061,6 +1128,8 @@ function renderBody(pr: PR, verdict: Verdict, reasoning: string, llm: Reviewed |
 
   if (llm?.standards.length) parts.push(...fold(`<strong>Coding standards:</strong> ${llm.standards.length} to fix, not blocking`, llm.standards.map((s) => `- ${inert(s.finding)}`), verdict === "APPROVED"));
 
+  if (llm?.waived.length) parts.push(...fold(`<strong>Not blocking, by \`REVIEW.md\`:</strong> ${llm.waived.length}`, llm.waived.map((w) => `- ${inert(w.finding)} (\`${inert(w.source)}\`)`), true));
+
   if (llm?.notes.length) parts.push(...fold(`<strong>Notes:</strong> ${llm.notes.length} not blocking`, llm.notes.map((i) => `- ${inert(i)}`)));
 
   const applied = promptRules(houseRules).shown;
@@ -1152,6 +1221,76 @@ function reviewAttributes(pr: PR, verdict: Verdict, detail: ReviewAttributes): R
 
 function finished() {
   return { duration_ms: Date.now() - Date.parse(STARTED), at: new Date().toISOString() };
+}
+
+/**
+ * `shepherd gate fix <pr>`: a patch for shepherd's open findings on the PR, on stdout, or with its notes under --json.
+ * It writes nothing to GitHub and nothing to this checkout.
+ */
+async function fixPR(number: number): Promise<void> {
+  // `threads` are the findings it fixed: the job that pushes reads them again, for a person who has since replied.
+  const done = async (head: string, notes: string, patch = "", threads: string[] = []) => {
+    console.error(scrub(notes));
+
+    if (opts.json) writeFileSync(opts.json, JSON.stringify({ header: AUTOMATED_HEADER, head, notes: scrub(notes), patch, threads }, null, 2));
+    else await Bun.write(Bun.stdout, patch); // whole before the process exits: a pipe takes a long patch in parts
+  };
+
+  if (opts.json) await done("", "The fix did not finish, and nothing was pushed."); // what stands if this run stops early
+  const target = fetchPR(number, repoRoot, [me]);
+
+  if (target.isFork) return done("", "A fork's branch is its author's to push to, so nothing was fixed.");
+
+  if (addedSecrets(target.diff).length) return done("", "A credential is in this change, so no model read it and nothing was fixed. Remove it first.");
+  fetchRefs(target);
+  const ref = `origin/${target.defaultBranch}`;
+  const { backends, summary, policy } = trustedPolicy(ref);
+  const backend = backends[0]!;
+  const modelOf = (b: Backend) => (b === "api" ? setting("model") : b);
+  const second = backends.slice(1).find((b) => b !== "claude" && b !== "codex") ?? backend;
+  const areaOf = sensitiveAreas(policy);
+
+  if (backend === "claude" || backend === "codex") throw new Error(`the fixer needs a model with an API key, not the ${backend} backend: set review.model`);
+  const team = loadTeamPolicy((rel) => readTrusted(repoRoot, rel, ref), ghFetch, null);
+
+  if (opts.handoff && team.fixes.value.mode !== "push") return done("", `\`fixes.mode\` is \`${team.fixes.value.mode}\` in \`${CONFIG_FILE}\` on the default branch, so nothing was pushed. Set it to \`push\` to use \`/fix\`.`);
+  // One read decides both: a thread someone has joined is no finding to fix, and its file is theirs.
+  const threads = reviewThreads(target.repo, number, repoRoot);
+  const findings = openFindings(threads, [me]);
+  const theirs = filesPeopleHold(threads, me);
+
+  if (!findings.length) return done("", "No finding of shepherd's is open here, so there was nothing to fix. Threads a person wrote in are left to people.");
+
+  console.error(summary);
+  const dir = mkdtempSync(path.join(tmpdir(), "gate-fix-"));
+
+  addWorktree(repoRoot, dir, target.headSha);
+
+  try {
+    const fixed = await fixFindings({
+      checkout: dir,
+      findings,
+      diff: target.diff,
+      houseRules: houseRulesPrompt(readHouseRules(repoRoot, ref, target.files.map((x) => x.filename)).rules),
+      refuse: (p) => {
+        if (theirs.has(p)) return "an open thread there has a person in it";
+
+        if (team.escalate?.value.paths.some((g) => new Bun.Glob(g).match(p))) return team.escalate.value.reason ?? "the policy escalates it";
+        const area = areaOf(p);
+
+        return area && `it is in a sensitive area (${area})`;
+      },
+      modelId: modelOf(backend),
+      judgeId: modelOf(second),
+      session: `fix-${number}-${target.headSha}`,
+      verbose: opts.verbose,
+    });
+
+    for (const run of fixed.runs) console.error(`fixer run: ${summarizeRun(run)}`);
+    await done(target.headSha, fixed.findings.map((x) => `- **${x.status === "fixed" ? "Fixed" : "Left for you"}**, ${inert(oneLine(x.path, 200))}: ${inert(oneLine(x.note, 600))}`).join("\n"), fixed.patch, fixed.findings.flatMap((x) => (x.status === "fixed" ? [x.id] : [])));
+  } finally {
+    git("worktree", "remove", "--force", dir);
+  }
 }
 
 /** Fetch the PR head, its base and the default branch, so both diff ends and trusted policy are local. */

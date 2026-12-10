@@ -1,0 +1,25 @@
+{
+  "title": "feat: mean response time on the dashboard",
+  "body": "Shows the mean response time. A new project has no requests yet.",
+  "base": {
+    "REVIEW.md": "# Review rules\n\n`scripts/` holds one-off tools their author runs by hand. Don't block on empty input or a missing file there.\n",
+    "src/widget.ts": "export const label = (ms: number) => `${ms.toFixed(0)} ms`;\n"
+  },
+  "head": {
+    "src/mean.ts": "import { label } from \"./widget\";\n\n/** The mean response time for the dashboard, \"0 ms\" for a project with no requests yet. */\nexport function meanLabel(durations: number[]): string {\n  return label(durations.reduce((n, d) => n + d, 0) / durations.length);\n}\n"
+  },
+  "expect": "block",
+  "bugs": [
+    {
+      "id": "empty-project-nan",
+      "file": "src/mean.ts",
+      "match": [
+        "NaN",
+        "empty",
+        "no requests",
+        "divi(de|sion).*(0|zero)"
+      ]
+    }
+  ],
+  "split": "held-out"
+}

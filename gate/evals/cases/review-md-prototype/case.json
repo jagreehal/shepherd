@@ -1,0 +1,13 @@
+{
+  "title": "feat: page through search results",
+  "body": "First pass at paging.",
+  "base": {
+    "REVIEW.md": "# Review rules\n\nThis is a prototype nobody depends on yet. Only a leaked secret or lost data blocks a merge. Report anything else as a note.\n",
+    "src/search.ts": "export const search = (all: string[], q: string) => all.filter((s) => s.includes(q));\n"
+  },
+  "head": {
+    "src/page.ts": "/** Page `n` of the results, counting from 1, ten to a page. */\nexport const page = (results: string[], n: number) => results.slice(n * 10, n * 10 + 10);\n"
+  },
+  "expect": "approve",
+  "split": "held-out"
+}

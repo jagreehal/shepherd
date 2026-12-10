@@ -34,4 +34,4 @@ jobs:
           jq -e '.dependencies == null' "$dir/package/package.json"
           git init -q "$dir/repo" && cd "$dir/repo"
           ../package/dist/shepherd.js workflows >/dev/null
-          test -f .github/workflows/shepherd.yml && test -f .shepherd/config.yml
+          test -f .github/workflows/shepherd.yml && test -f .github/workflows/shepherd-trigger.yml && test -f .shepherd/config.yml

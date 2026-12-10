@@ -6,7 +6,7 @@ description: "Follow one iteration of the /shepherd loop: the quality rounds, th
 `/shepherd <pr>` is the loop you run from your coding agent. Each iteration reviews the pull request, works every review thread, simplifies, repairs CI, and then reads the verdict from Shepherd's review in CI.
 
 :::note
-The review in GitHub Actions is a single reviewer that changes no code. To set it up, see [Set up the review in GitHub Actions](/shepherd/integrations/github-actions/).
+The review in GitHub Actions is a single reviewer that changes no code, unless you install the workflow a [`/fix` comment](/shepherd/integrations/github-actions/#fix-findings-from-a-comment) starts. To set it up, see [Set up the review in GitHub Actions](/shepherd/integrations/github-actions/).
 :::
 
 ## Follow one iteration

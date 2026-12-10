@@ -63,7 +63,7 @@ Follow these conventions for each rule under `## Review`:
 
 To try a lens from your working tree, run `/swarm --preview`. It reports which files each lens matched and what it found, and posts nothing.
 
-To check every lens, run `shepherd lens list`. It checks each lens for a description and, for a lens under `.shepherd/lenses/`, a `## Review` with unique rule ids. It exits non-zero on a problem.
+To check every lens, run `shepherd lens list`. It checks each lens for a description and, for a lens under `.shepherd/lenses/`, a `## Review` whose rules are well formed, have unique ids and fit the CI review's limit. It exits non-zero on a problem.
 
 ## Start from the observability lens
 
@@ -108,6 +108,13 @@ review:
 ```
 
 You rarely need this. The review already reads every lens in `.shepherd/config.yml` as a rule pack, with each lens's `gate` as its `on_break` (`escalate` if unset). To change that default, set `rules_from: { shepherd: { on_break: refuse } }` under `review:`.
+
+If a rule pack for the changed files doesn't load, or has no rules with ids under `## Review`, the review sends an approval to a person and names the pack. The same happens when the review can't use some of a pack's rules:
+
+- **A mistyped rule**: a line such as `- **xss** [refues]: …`, which isn't in the format above. The review names its line number.
+- **Too many rules**: the review reads 6,000 characters of rules from one pack, `refuse` rules first and `note` rules last. It names the rules it left out. A `note` rule left out doesn't hold an approval.
+
+`shepherd lens list` finds both before you merge. Rules you drop with `only` or `disable` don't hold an approval. To give a skill rules with ids, run `/lens-import`.
 
 Both read the pack from the default branch, so a pull request can't change the rules it's judged by. The review also sends any pull request that edits a configured pack to a person, since the pack's rules are trusted context for every later review.
 

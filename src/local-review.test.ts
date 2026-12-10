@@ -117,11 +117,12 @@ esac
 
     const model = new MockLanguageModelV4({ doGenerate: [submit(approval)] });
     const saved = process.env.PATH;
+    let verdict;
 
     process.env.PATH = `${bin}:${saved}`;
 
     try {
-      await localReview(dir, { base: "HEAD", model });
+      verdict = await localReview(dir, { base: "HEAD", model });
     } finally {
       process.env.PATH = saved;
     }
@@ -130,6 +131,7 @@ esac
 
     expect(sent.includes("Never call exec.")).toBe(applied);
     expect(sent.includes("Never call eval.")).toBe(applied);
+    expect(findings(verdict!)).toEqual(applied ? [] : [expect.stringContaining("not cleared: These team rules did not reach the review")]);
   });
 
   test("reviews the uncommitted change under the root and nearer REVIEW.md, skipping one under tests/, and lists its findings", async () => {

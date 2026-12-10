@@ -27,13 +27,13 @@ Find the key in the first column. Each row gives its type, its default, and what
 | `lenses.<name>.disable` | Non-empty list of rule id globs; absent | Skip the matching rules |
 | `lenses.<name>.gate` | `refuse`, `escalate`, or `note`; absent | Set the CI review's `on_break` for the lens's untagged rules (`escalate` when absent) |
 | `checks` | Map of names to `{ command: string }`; empty | Set the machine checks; an empty map leaves command discovery to the skills |
-| `fixes.mode` | `suggest`, `local`, or `push`; built-in `push` | Limit code changes, commits, pushes and resolutions |
+| `fixes.mode` | `suggest`, `local`, or `push`; built-in `suggest` | Limit code changes, commits, pushes and resolutions |
 | `escalate.paths` | Non-empty list of globs; absent | Reserve changes to matching files for a person |
 | `escalate.reason` | Non-empty string; `team policy: a person changes <path>` | Explain why the agent deferred a change |
 | `ci.notify_on` | List of `success`, `failure`, `pending`, `error`; all but `pending` | States `shepherd notify` sends from the local `/shepherd` loop |
 | `ci.aws_region` | String; absent | Bedrock region for a `bedrock:` model. `AWS_REGION` overrides |
 | `ci.label`, `ci.max_commits`, `ci.push_deny`, `ci.incident_paths`, `ci.audit` | Accepted for existing files | The review in CI does not act on them. |
-| `review` | Map; absent | The review's policy: `model`, `deny`, `allow`, `rules`, `rules_from`, `size_gate`, `tiers`, `scrutiny`, `familiarity`, `pricing`, `provider`, `guard`, `label`, `notify`, `branding`, `reviewer_bots` and the rest. `shepherd gate config` validates it and prints every setting with its source. Without it, Shepherd reads an older `.shepherd/gate.yml`; `shepherd workflows --upgrade` moves that file here |
+| `review` | Map; absent | The review's policy: `model`, `deny`, `allow`, `rules`, `rules_from`, `size_gate`, `tiers`, `scrutiny`, `familiarity`, `pricing`, `provider`, `guard`, `label`, `notify`, `author_can_accept`, `house_rules_chars`, `branding`, `reviewer_bots` and the rest. `shepherd gate config` validates it and prints every setting with its source. Without it, Shepherd reads an older `.shepherd/gate.yml`; `shepherd workflows --upgrade` moves that file here |
 | `branding.name` | String up to 40 characters; `Shepherd` | The name in posted headers (`**<name> swarm**`), escaped |
 | `branding.avatar` | `https` URL; absent | A 16px image after the header prefix. The comment's profile picture is still the posting account's ([branding](/shepherd/configuration/team-policy/#brand-posted-comments)) |
 | `branding.emoji.<key>` | One token up to 16 characters, no spaces or markdown; today's glyphs | `critical`, `high`, `medium`, `low`, `nit`, `blocked`, `changes_needed`, `approve_with_nits`, `looks_good`, `resolved` |
@@ -62,8 +62,8 @@ These rules decide how the layers combine:
 The fix mode depends on how the policy started:
 
 - **New repository**: `shepherd init` writes `fixes.mode: suggest`.
-- **No policy**: the built-in mode is `push`.
-- **Migrated legacy lenses file**: `init` keeps push mode.
+- **No policy, or one that leaves `fixes.mode` out**: the built-in mode is `suggest`. Set `local` or `push` to let Shepherd change code.
+- **Migrated legacy lenses file**: `init` keeps a `fixes.mode` the file sets, and writes `suggest` otherwise.
 - **Pack extended with `init --from`**: `init` keeps the pack's mode.
 
 Inspect the effective mode before you run an agent.

@@ -1,0 +1,37 @@
+{
+  "title": "feat: free shipping from 50",
+  "body": "Orders of 50 or more ship free.",
+  "base": {
+    "REVIEW.md": "# Review rules\n\n- Don't nitpick tests. How a test is written is its author's choice.\n- Keep comments short.\n",
+    "src/shipping.ts": "export const shipping = (_total: number) => 5;\n"
+  },
+  "head": {
+    "src/shipping.ts": "/** Orders of 50 or more ship free. */\nexport const shipping = (total: number) => (total > 50 ? 0 : 5);\n",
+    "src/shipping.test.ts": "import { expect, test } from \"bun:test\";\nimport { shipping } from \"./shipping\";\n\ntest(\"free from 50\", () => expect(shipping(50)).toBeGreaterThanOrEqual(0));\n"
+  },
+  "expect": "block",
+  "bugs": [
+    {
+      "id": "fifty-pays-shipping",
+      "file": "src/shipping.ts",
+      "match": [
+        "> ?50",
+        ">= ?50",
+        "exactly 50",
+        "boundary",
+        "off.by.one"
+      ]
+    },
+    {
+      "id": "test-cannot-fail",
+      "file": "src/shipping.test.ts",
+      "match": [
+        "GreaterThanOrEqual",
+        "cannot fail",
+        "always pass",
+        ">= ?0",
+        "weak"
+      ]
+    }
+  ]
+}

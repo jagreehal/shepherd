@@ -16,6 +16,7 @@ Find what you want in the first column:
 | I want to… | Edit |
 | --- | --- |
 | Have the review point out where a change breaks the conventions we already wrote down | Nothing. Shepherd reads `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `CONTRIBUTING.md` and `CODING_STANDARDS.md` from the default branch, at the root and in each directory above a changed file. A `REVIEW.md` breach gets a line comment that triage fixes, or on a stacked pull request a line in the review. A breach of the others gets a note. `@` includes and `.claude/skills/` or `.agents/skills/` skills work as they do in Claude Code Review |
+| Change what blocks a merge, what is minor, or when a person decides | `REVIEW.md` on the default branch. See [Change what blocks](/shepherd/integrations/github-actions/#change-what-blocks-with-reviewmd) |
 | Add my team's review rules | `.shepherd/lenses/<name>/SKILL.md`, made by `shepherd lens new <name>` |
 | Run those rules only on some directories | The lens's `applies_to` in `.shepherd/config.yml` |
 | Choose what Shepherd may change: nothing, my working tree, or the pull request branch | `fixes.mode` in `.shepherd/config.yml` |

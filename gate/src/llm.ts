@@ -207,7 +207,7 @@ export function languageModel(id: string, session: string): LanguageModel {
       // Any OpenAI-compatible endpoint: Azure OpenAI, xAI, Together, Fireworks, LiteLLM, vLLM, Ollama.
       const baseURL = setting("base_url");
 
-      if (!baseURL) throw new Error("openai-compatible/ models need OPENAI_COMPATIBLE_BASE_URL (or provider.base_url in the policy), the endpoint's OpenAI-compatible base URL (https://host/v1)");
+      if (!baseURL) throw new Error("openai-compatible/ models need provider.base_url in the policy (or OPENAI_COMPATIBLE_BASE_URL on a local run), the endpoint's OpenAI-compatible base URL (https://host/v1)");
 
       return createOpenAICompatible({ name: "openai-compatible", baseURL, apiKey, headers })(model);
     }
@@ -227,15 +227,12 @@ export function languageModel(id: string, session: string): LanguageModel {
   }
 }
 
-/**
- * read_file, grep and glob over the checkout. Every path resolves inside the repository, through symlinks.
- * `workingTree`: a developer's own checkout, so new untracked files are searched and gitignored ones (.env) are refused.
- */
-export function repoTools(root: string, workingTree = false) {
+/** Resolves a path the model named inside the repository, through symlinks, or throws. `workingTree` also refuses gitignored files. */
+export function insideRepo(root: string, workingTree = false): (p: string) => string {
   const real = realpathSync(root);
   const safe = [...gitSafe(real), "-C", real];
 
-  const inside = (p: string) => {
+  return (p) => {
     const abs = path.resolve(real, p);
     let target = abs;
 
@@ -257,6 +254,17 @@ export function repoTools(root: string, workingTree = false) {
 
     return abs;
   };
+}
+
+/**
+ * read_file, grep and glob over the checkout. Every path resolves inside the repository, through symlinks.
+ * `workingTree`: a developer's own checkout, so new untracked files are searched and gitignored ones (.env) are refused.
+ */
+export function repoTools(root: string, workingTree = false) {
+  const real = realpathSync(root);
+  const safe = [...gitSafe(real), "-C", real];
+
+  const inside = insideRepo(real, workingTree);
 
   const git = (args: string[]) => {
     try {
@@ -321,6 +329,9 @@ export const DEFAULT_GUARD = guardShorthand(DEFAULT_GUARD_SETTINGS);
 /** The token ceiling an unpriced model falls back to when the rules set a dollar budget and no token ceiling. */
 const UNPRICED_TOKEN_CAP = "tokens:3m";
 
+/** The `guard:` key behind each rule, by the name its violation carries. */
+const GUARD_KEYS = [["cost", "budget_usd"], ["token", "tokens"], ["spin", "loop"], ["max-tool", "max_tools"]] as const;
+
 const rule = (rules: string, name: string) => rules.split(",").map((r) => r.trim()).find((r) => r.startsWith(`${name}:`));
 
 const tokenCap = (rules: string) => rule(rules, "tokens")?.replace("tokens:", "token cap ");
@@ -371,6 +382,8 @@ type Options<T> = {
   repoRoot: string;
   /** See `repoTools`. */
   workingTree?: boolean;
+  /** Tools beyond the three that read, such as the fixer's edits. */
+  tools?: ToolSet;
   session: string;
   verbose?: boolean;
   guard?: string;
@@ -476,6 +489,7 @@ export async function reviewWithTools<T>(o: Options<T>): Promise<ToolReview<T>> 
 
   const tools: ToolSet = {
     ...repoTools(o.repoRoot, o.workingTree),
+    ...o.tools,
     [SUBMIT]: tool({
       description: "Submit your final verdict. Call it exactly once, when you have decided; it ends the review.",
       inputSchema: o.schema,
@@ -536,8 +550,11 @@ export async function reviewWithTools<T>(o: Options<T>): Promise<ToolReview<T>> 
 
   const common = { model, instructions, tools, maxOutputTokens: maxOutputTokens(o.modelId), reasoning: reasoningEffort(), abortSignal, onStepFinish, prepareStep };
 
-  const guardError = () =>
-    new Error(`review stopped: ${timer?.aborted && !guard.stopped ? `timed out after ${rule(limits, "timeout")?.slice("timeout:".length)}` : guard.violations.map((v) => v.message).join("; ")}`);
+  const guardError = () => {
+    const why = timer?.aborted && !guard.stopped ? [[`timed out after ${rule(limits, "timeout")?.slice("timeout:".length)}`, "timeout"]] : guard.violations.map((v) => [v.message, GUARD_KEYS.find(([name]) => v.rule.startsWith(name))?.[1]]);
+
+    return new Error(`review stopped: ${why.map(([message, key]) => `${message}${key ? `. guard.${key} under review: in .shepherd/config.yml sets this limit` : ""}`).join("; ")}`);
+  };
 
   const stopped = () => guard.stopped || timer?.aborted === true;
 

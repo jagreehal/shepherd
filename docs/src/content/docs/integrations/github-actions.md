@@ -3,7 +3,7 @@ title: "Set up the review in GitHub Actions"
 description: "Install the Shepherd workflow, store the model key, require the shepherd status, verify the first review, and see what the review reads, posts and can access."
 ---
 
-Shepherd reviews each pull request in your repository with one GitHub Actions workflow. The workflow runs on your own runners with the job's `github.token` and a model key you store as a secret, so you don't install a GitHub App or create a personal access token.
+Shepherd reviews each pull request in your repository with GitHub Actions. The review runs on your own runners with the job's `github.token` and a model key you store as a secret, so you don't need a GitHub App or a personal access token. An optional GitHub App can [sign the status](#sign-the-status-with-a-github-app).
 
 After setup, Shepherd reviews each push and sets the `shepherd` status. To read and respond to those reviews, send your developers [Read and respond to a review](/shepherd/guides/pull-requests/).
 
@@ -13,7 +13,7 @@ Make sure you have this access, or someone who does:
 
 | Access | Needed for |
 | --- | --- |
-| Admin on the repository | Adding the model key as an Actions secret, and setting the branch rule |
+| Admin on the repository | Creating the environment that holds the model key, and setting the branch rule |
 | Bun and an authenticated GitHub CLI (`gh`) | Running `shepherd init` from a clone of the repository |
 | A model key: `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or Bedrock credentials | The review itself. [Environment and credentials](/shepherd/reference/environment/) lists each provider |
 
@@ -27,9 +27,11 @@ From a clone of the repository, with the model key in your environment, run:
 bunx @jagreehal/shepherd init
 ```
 
-`init` picks the model from your key, writes `.github/workflows/shepherd.yml` and `.shepherd/config.yml`, and sets the key as an Actions secret. To choose the model yourself, add `--model provider/model`.
+`init` picks the model from your key, writes `shepherd.yml` and `shepherd-trigger.yml` in `.github/workflows/`, and `.shepherd/config.yml`. It then creates a GitHub environment named `shepherd` that only the default branch can use, and stores the key there. To choose the model yourself, add `--model provider/model`.
 
-For a key stored in a GitHub environment, or a model on Bedrock, use `workflows` instead, and add the key as a secret yourself under the provider's own name:
+On a private repository, GitHub needs a paid plan to limit an environment to a branch. Without one, `init` stores the key as a repository secret and says so.
+
+For an environment of another name, or a model on Bedrock, use `workflows` instead, and add the key as a secret yourself under the provider's own name:
 
 ```bash
 bunx @jagreehal/shepherd workflows --model bedrock:minimax.minimax-m2.5 --aws-region eu-west-1 --environment ai-review
@@ -38,14 +40,16 @@ bunx @jagreehal/shepherd workflows --model bedrock:minimax.minimax-m2.5 --aws-re
 `workflows` takes these options:
 
 - **`--model`**: writes the model to `.shepherd/config.yml` as `models.loop`, so you review and version it with the rest of the policy, and Shepherd reads it from the default branch. The `SHEPHERD_MODEL` variable overrides it, and `model:` under `review:` overrides `models.loop`. To try a model without a pull request, set the variable.
-- **`--environment <name>`**: runs the review job in that GitHub environment. Store the model keys as the environment's secrets, not repository secrets.
+- **`--environment <name>`**: runs the review job in that GitHub environment instead of `shepherd`. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only the default branch: **Protected branches only** lets every protected branch in. Store the model keys there, not as repository secrets.
+- **`--status-app`**: has a GitHub App [sign the status](#sign-the-status-with-a-github-app).
+- **`--ci-fix`**: adds the workflow that [fixes findings from a comment](#fix-findings-from-a-comment).
 - **`--aws-region`**: sets the Bedrock region.
 
-Both commands keep files that already exist. To regenerate the workflow, run `shepherd workflows --upgrade`: it rewrites `shepherd.yml` from the current template, keeps its environment, OIDC and region choices, and pins `SHEPHERD_VERSION` to the CLI's version.
+Both commands keep files that already exist. To regenerate the workflow, run `shepherd workflows --upgrade`: it rewrites both workflow files from the current templates, keeps the environment, OIDC, region and GitHub App choices, and pins `SHEPHERD_VERSION` to the CLI's version.
 
 **2. Merge the files**
 
-Commit `.github/workflows/shepherd.yml` and `.shepherd/config.yml`, and merge them into the default branch. Shepherd reads its policy from there, never from a pull request.
+Commit the two workflow files and `.shepherd/config.yml`, and merge them into the default branch. The review and its policy run from there, never from a pull request, so this setup pull request gets a warning instead of a review.
 
 **3. Guard the setup**
 
@@ -63,7 +67,7 @@ Run:
 shepherd doctor
 ```
 
-Fix each line marked `fail`. `doctor` checks for the workflow, whether the model's key is a repository secret, and whether CODEOWNERS covers both directories.
+Fix each line marked `fail`. `doctor` checks that the review runs from the default branch, that only that branch can use the key's environment, that the key isn't also a repository secret, and that CODEOWNERS covers both directories.
 
 **5. Verify with a test pull request**
 
@@ -75,7 +79,9 @@ If no review appears, see [A review didn't run](/shepherd/operations/troubleshoo
 
 ```mermaid
 flowchart TD
-    E[Push, base retarget, or /review comment] --> R[review job: model keys, contents read]
+    E[Push or base retarget] --> T[shepherd-trigger: no keys]
+    T --> R[review job on the default branch: model keys, contents read]
+    Q["/review comment"] --> R
     R --> M[Model reads the checkout: read, grep, glob]
     M --> W[Shepherd posts one review]
     W --> S[settle job: no keys, contents write]
@@ -84,16 +90,14 @@ flowchart TD
 
 GitHub starts the workflow on these events:
 
-- **`pull_request`**: opened, pushed, reopened, marked ready for review, and an edit that retargets the base branch.
+- **A pull request event**: opened, pushed, reopened, marked ready for review, and an edit that retargets the base branch. `shepherd-trigger.yml` runs on these and starts `shepherd.yml`.
 - **A `/review` or `/gate` comment**: from someone who can push. Shepherd asks GitHub's permission API, so access through a team counts, and it ignores anyone else's comment.
 
 A newer run on the same pull request cancels the one in flight.
 
 Shepherd skips drafts and, if `review.label` is set, pull requests without that label, and resets the `shepherd` status to say why. Shepherd reads its policy from the default branch, so a pull request can't change the rules Shepherd reviews it against.
 
-:::caution
-On `pull_request`, GitHub runs the workflow file from the pull request itself, so a pull request that edits `shepherd.yml` runs its own edit. CODEOWNERS on `/.github/` makes a person sign off on that edit. See [Who owns Shepherd's setup](#who-owns-shepherds-setup).
-:::
+GitHub runs `shepherd-trigger.yml` as the pull request has it, so that file holds no key and only starts `shepherd.yml` with the pull request's number. `shepherd.yml` always runs from the default branch. A pull request that edits either file can't change how Shepherd reviews it.
 
 ## What the model can do
 
@@ -106,9 +110,16 @@ Shepherd splits the work across two jobs, so the job that holds the model keys c
 | `review` | `contents: read`, `pull-requests: write`, `statuses: write`, and reads of `issues`, `actions` and `checks` | Holds the model keys. Posts the review and sets the status to `pending` |
 | `settle` | `contents: write`, `pull-requests: write`, `statuses: write` | Holds no keys and no checkout, and installs nothing: it uses only the `gh` on the runner. Reads each thread again, resolves the threads the review settled, then sets the final status |
 
-GitHub requires `contents: write` to resolve a review thread, so Shepherd gives that permission to `settle` alone. The checkout persists no credentials, and the workflow pins `oven-sh/setup-bun` to a commit.
+GitHub requires `contents: write` to resolve a review thread, so Shepherd gives that permission to `settle` alone. The `review` job checks out the default branch, and Shepherd fetches the pull request's code into a separate directory to read it, so no configuration file in the pull request runs. The checkout persists no credentials, and the workflow pins `oven-sh/setup-bun` to a commit.
 
 The `review` job can still set the `shepherd` status, so you trust the package it runs. Shepherd publishes as one bundled file with no dependencies: `bunx` fetches Shepherd and nothing else, at the version `SHEPHERD_VERSION` pins.
+
+### Where the model key is safe
+
+Anyone who can push can add a workflow to a branch, or set a repository variable. These keep the model key from both:
+
+- **Environment**: only the default branch can use the environment that holds the key, so a workflow on another branch gets nothing.
+- **Endpoints**: Shepherd reads the addresses it sends keys to from `.shepherd/config.yml` on the default branch: `provider.base_url`, `provider.anthropic_base_url` and `telemetry.endpoint`, under `review:`. The workflow ignores variables for them.
 
 ## What it reads
 
@@ -126,9 +137,27 @@ Shepherd handles a breach by the file it comes from:
 - **`REVIEW.md` breach**: a breach of a rule from a `REVIEW.md` above the changed file, or from a file or skill the root one includes, gets a line comment quoting the rule, on an approval too, so triage can fix it. Until someone fixes it, the open thread holds the `shepherd` check. On a stacked pull request, Shepherd reviews the change over the pull request it's stacked on, which GitHub can't anchor a line comment to, so Shepherd lists those breaches in the review only.
 - **Other house rules**: a breach gets a note.
 
-`REVIEW.md` also steers what the review reports. Its paths to skip, caps and format apply to notes and standards findings, never to a blocking issue. Shepherd reads the same file Claude Code Review reads, so a repository running both keeps one. If a pull request adds a skip or a cap, Shepherd escalates it to a person.
+### Change what blocks with `REVIEW.md`
 
-A house rule never changes the verdict: a missing doc comment never refuses a merge. To enforce a rule, write it as a lens under `.shepherd/`, where its `gate` decides whether a breach refuses or escalates.
+Where `REVIEW.md` and Shepherd's own guidance disagree on a matter of judgement, `REVIEW.md` wins. It can say what blocks a merge, what is minor, what to leave out, and when a person decides:
+
+```markdown
+# Review rules
+
+- `scripts/` holds one-off tools. Don't block on empty input or a missing file there.
+- A new API route without an integration test blocks the merge.
+- A person decides every change to `legal/`.
+- Report at most five notes.
+```
+
+- **In CI and on your machine**: the review in GitHub Actions, `shepherd local review` and `/swarm` all follow these rules.
+- **Shown in the review**: a finding your rule stops from blocking appears under **Not blocking, by `REVIEW.md`**, with the rule it came from. If the review names a rule that doesn't apply to that file, the finding blocks and a person decides.
+- **Read narrowly**: a rule covers only the findings and paths it names. "Don't nitpick tests" doesn't excuse a test that can't fail, and a cap on notes never hides a blocking issue.
+- **Set in `.shepherd/config.yml` instead**: size limits, denied paths, lenses, budget, and who can accept an escalation.
+- **Always on**: the checks for committed credentials and newly skipped tests.
+- **Loosening it**: a pull request that relaxes `REVIEW.md` goes to a person. Shepherd reads the file from the default branch, so a pull request never changes its own review.
+
+The other house rules never change the verdict: a breach of `AGENTS.md` gets a note. For a rule that must always be checked, write a lens under `.shepherd/`, where its `gate` decides whether a breach refuses or escalates.
 
 ### `REVIEW.md`, as Claude Code Review reads it
 
@@ -142,8 +171,8 @@ Shepherd reads `REVIEW.md` the way [Claude Code Review](https://code.claude.com/
 - **Size**: `REVIEW.md` and its includes stay under 150,000 bytes together. Shepherd skips an include that would reach the limit whole, and skips a root `REVIEW.md` that reaches it alone entirely. Subdirectory `REVIEW.md` files share their own 150,000 bytes.
 - **Links**: at most 64 Markdown links across `REVIEW.md` and its includes, past which Shepherd skips the whole root `REVIEW.md`. Links to `http`, `https`, `mailto` and `#` don't count, and neither do links in code, comments, `<pre>` blocks or skills.
 - **Skipped subdirectories**: a `REVIEW.md` in or below a directory named `test`, `tests`, `__tests__`, `testdata`, `fixtures`, `__fixtures__`, `golden`, `corpus`, `snapshots`, `__snapshots__`, `example`, `examples`, `sample`, `samples`, `demo`, `demos`, `generated`, `vendor`, `third_party`, `third-party`, `thirdparty`, `node_modules`, `bower_components`, `external`, `extern`, `deps`, `godeps`, `pods`, `carthage`, `site-packages` or `contrib` doesn't apply. The name matches as a whole, in any case.
-- **What it may change**: paths to skip, caps and a lower severity apply to notes and standards findings, never to a blocking issue, and never from a skill's text.
-- **What Shepherd lists**: the review lists anything a limit left out under **House rules not fully applied**, along with any house rule other than `REVIEW.md` that doesn't fit the 24,000 characters those files share. The limits above alone bound `REVIEW.md` files.
+- **What a skill may change**: an included skill adds rules. Its text never skips a path, caps findings or lowers a severity.
+- **What Shepherd lists**: the review lists anything a limit left out under **House rules not fully applied**, along with any house rule other than `REVIEW.md` that doesn't fit the 48,000 characters those files share. Shepherd leaves such a file out whole. To raise the limit, set `house_rules_chars` under `review:`, or move rules into a `REVIEW.md` in the same directory, which has its own limit. The limits above alone bound `REVIEW.md` files.
 - **Where Shepherd reads it from**: always the default branch, whatever the pull request's base and its branch protection. Shepherd reviews a pull request that edits `REVIEW.md`, a file it includes, or the file it's a symlink to against the old version, and flags it. Unlike Code Review, Shepherd also reads the Markdown files a house rule links to.
 
 ### Merge risk
@@ -159,8 +188,9 @@ Shepherd posts one review per push, always as a COMMENT. A person approves the p
 
 Shepherd reviews each head from scratch, and keeps threads steady across pushes:
 
-- **Code a push changed**: Shepherd resolves its thread once the push changed the code under or near it, and posts anything it raises there as a new thread on the new code.
-- **Code nobody touched**: Shepherd posts nothing new for a finding of the same grade near an open Shepherd thread, and the thread stays, with its history. If the model doesn't repeat a finding there, its thread stays open for a person to resolve.
+- **Fixed findings**: the review reads each open Shepherd finding again and resolves its thread when the code shows every concern in it is gone. With a second reviewer, both must agree.
+- **Findings still open**: the thread stays if any part of the concern remains, or if the review can't tell. Moving or reformatting the code doesn't resolve it. Shepherd posts nothing new for the same finding.
+- **The same commit reviewed again**: a `/review` with no new push never resolves a thread raised on that commit.
 - **Threads with a person in them**: Shepherd leaves them open. Open Shepherd threads hold an approval back.
 
 ## The `shepherd` status
@@ -181,9 +211,52 @@ A person settles an escalation (`a person decides: …`). Once someone who can p
 - **Approval during the review**: an approval given while the review was still running counts.
 - **Latest decision**: each person's latest review counts, so a dismissal takes the approval back.
 - **Open threads**: a thread of Shepherd's or a person's still open keeps the status `failure` until someone resolves it and approves again.
-- **Forks**: GitHub gives the review event on a fork pull request a read-only token, so an approval can't set the status. An escalated fork pull request stays `failure`, and someone allowed to bypass the branch rule merges it.
+- **Forks**: GitHub gives the review event on a fork pull request a read-only token, so an approval can't set the status by itself. After approving, run `gh workflow run shepherd.yml -f pr=<number> -f event=pull_request_review`.
 
 An approval can't settle a refusal. The author changes the code.
+
+If you're the only person who can push, set `review.author_can_accept: true` so you can [settle your own escalations](/shepherd/guides/pull-requests/#when-you-work-alone) with `/approve`.
+
+## Sign the status with a GitHub App
+
+Any workflow in the repository can set a commit status, so someone who can push could set `shepherd` to `success` themselves. To rule that out, have a GitHub App set it, and accept it from that App only:
+
+1. [Create a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with one repository permission, **Commit statuses: Read and write**, and no webhook. Install it on the repository.
+2. Set its client ID as the `SHEPHERD_APP_CLIENT_ID` variable and its private key as the `SHEPHERD_APP_PRIVATE_KEY` secret, both in the `shepherd` environment.
+3. Run `shepherd workflows --upgrade --status-app`, and merge the change.
+4. Comment `/review` on an open pull request, so the App sets its first status.
+5. In the default branch's rule, choose your App as the expected source of the `shepherd` check.
+
+`shepherd doctor` warns if the branch rule still accepts the status from any source. Later upgrades keep the App.
+
+## Fix findings from a comment
+
+With the fix workflow installed, someone who can push comments `/fix` on a pull request, and Shepherd fixes its own open findings there in one commit. It never starts by itself.
+
+To set it up:
+
+1. Use the GitHub App from [Sign the status](#sign-the-status-with-a-github-app), or create one the same way, and give it **Contents: Read and write**. Accept the new permission on the installation. Commits the App makes start your CI; commits made with the job's own token don't.
+2. Set `fixes.mode: push` in `.shepherd/config.yml`.
+3. Run `shepherd workflows --ci-fix`, and merge the change.
+
+Each `/fix` runs two jobs:
+
+| Job | Holds | What it does |
+| --- | --- | --- |
+| `fix` | The model keys, and read access | The model edits a throwaway checkout through Shepherd's own tools. It runs no shell, no tests and no pull request code. The result is a patch |
+| `push` | The App's token | Runs no model. Checks the patch, commits it, and comments with what was fixed and what was left |
+
+Your CI then tests the commit, and Shepherd reviews it. Nothing has run on the fix before that point.
+
+**A person reads every fix.** Shepherd never approves code it wrote: a pull request with a `/fix` commit escalates until someone who can push approves a head that includes it. If you work alone, `review.author_can_accept` lets you [accept it yourself](/shepherd/guides/pull-requests/#when-you-work-alone).
+
+Shepherd leaves these to you:
+
+- **Threads a person wrote in**, and the files those threads are on. Shepherd reads the threads again before it commits, so a reply posted while the fix runs stops the push.
+- **Files under `escalate.paths`.**
+- **Risky changes**: files in a sensitive area, such as authentication, billing, migrations or a public API, and any other area under `scrutiny` or `deny` in your review policy. A second run then reads the finished patch. If it changes how something like data deletion or concurrency behaves, or the run can't tell, Shepherd pushes nothing and describes the fix in its comment. Where `backends` names a second model with an API key, that model does the check.
+- **Files that decide what runs or how it's reviewed**: workflows, `.shepherd/`, CODEOWNERS, hooks, agent and editor settings, package manifests and lockfiles.
+- **Forks**, and a branch someone pushed to while the fix ran. Comment `/fix` again for the new head.
 
 ## Who owns Shepherd's setup
 
@@ -191,7 +264,7 @@ Shepherd always escalates an edit to `.shepherd/config.yml` under `gate_policy`,
 
 ## Move from the older workflows
 
-Run `shepherd workflows --upgrade`, or `shepherd gate init --upgrade`. It rewrites `shepherd.yml`, moves `.shepherd/gate.yml` under `review:` in `.shepherd/config.yml`, and deletes the old file once the new one reads back. It then prints which older workflow files to delete: `shepherd-gate.yml`, `shepherd-gate-edited.yml`, `shepherd-gate-actions.yml`, `shepherd-incident.yml` and `shepherd-audit.yml`. Delete them, and the `SHEPHERD_TOKEN` secret if you set one.
+Run `shepherd workflows --upgrade`, or `shepherd gate init --upgrade`. It rewrites `shepherd.yml`, adds `shepherd-trigger.yml`, moves `.shepherd/gate.yml` under `review:` in `.shepherd/config.yml`, and deletes the old file once the new one reads back. It then prints which older workflow files to delete: `shepherd-gate.yml`, `shepherd-gate-edited.yml`, `shepherd-gate-actions.yml`, `shepherd-incident.yml` and `shepherd-audit.yml`. Delete them, and the `SHEPHERD_TOKEN` secret if you set one.
 
 ## Related resources
 

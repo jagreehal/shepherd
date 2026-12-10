@@ -71,7 +71,7 @@ test("an issue finds a bug when it names the bug's file and matches one of its p
 });
 
 test("scores count unsafe approvals, false holds, wrong holds, runs over a cap, recall, unmatched issues, cost and median latency per label", () => {
-  const run = (over: Partial<Run>): Run => ({ case: "off-by-one", label: "a", verdict: "REFUSE", issues: [], notes: [], standards: [], costUsd: 0.01, durationMs: 1000, ...over });
+  const run = (over: Partial<Run>): Run => ({ case: "off-by-one", label: "a", verdict: "REFUSE", issues: [], notes: [], standards: [], waived: [], costUsd: 0.01, durationMs: 1000, ...over });
 
   const runs = [
     run({ issues: ["src/window.ts:3 loops with <= xs.length, reading past the end"] }),

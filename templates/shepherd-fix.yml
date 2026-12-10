@@ -1,0 +1,196 @@
+# shepherd-fix: someone who can push comments `/fix` on a pull request, and shepherd fixes its own open findings there.
+# Installed by `shepherd workflows --ci-fix`.
+#
+# One comment is one commit. The fix job's model edits a throwaway checkout through shepherd's own tools: it runs no
+# shell, no test and no pull request code, and holds no token that can push. What it wrote leaves as a patch. The push
+# job has no model: it checks the patch and commits it with a GitHub App's token, so your CI runs on the commit. The
+# review then reads the commit like any push, and a person approves code shepherd wrote before the check turns green.
+#
+# It needs `fixes.mode: push` in .shepherd/config.yml, and the App (SHEPHERD_APP_CLIENT_ID, SHEPHERD_APP_PRIVATE_KEY)
+# with Contents write. GitHub runs an issue_comment workflow from the default branch, never a pull request's copy.
+name: shepherd-fix
+run-name: "shepherd-fix #${{ github.event.issue.number }}"
+on:
+  issue_comment:
+    types: [created]
+
+concurrency:
+  # An ordinary comment gets a group of its own, so it never replaces a `/fix` that waits.
+  group: shepherd-fix-${{ github.event.issue.number }}-${{ (github.event.comment.body == '/fix' || startsWith(github.event.comment.body, '/fix ')) && 'fix' || github.run_id }}
+
+permissions:
+  contents: read
+
+jobs:
+  fix:
+    if: github.event.issue.pull_request != null && (github.event.comment.body == '/fix' || startsWith(github.event.comment.body, '/fix '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      #aws-oidc id-token: write # Bedrock through OIDC: the AWS step exchanges it for the role's credentials
+    outputs:
+      asked: ${{ steps.who.outputs.asked }}
+    env:
+      SHEPHERD_VERSION: ${{ vars.SHEPHERD_VERSION || '0.26.0' }} # pinned, as in shepherd.yml
+      PR: ${{ github.event.issue.number }}
+    steps:
+      - id: who
+        name: Check that whoever asked can push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHO: ${{ github.event.comment.user.login }}
+        run: |
+          case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$WHO/permission" --jq .permission 2>/dev/null || true)" in
+            admin | maintain | write) echo "asked=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "$WHO cannot push here; ignoring the comment" ;;
+          esac
+      - uses: actions/checkout@v4
+        if: steps.who.outputs.asked == 'true'
+        with:
+          ref: ${{ github.event.repository.default_branch }} # never the PR: Bun runs a checkout's bunfig.toml
+          persist-credentials: false
+      #aws-oidc - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      #aws-oidc   if: steps.who.outputs.asked == 'true'
+      #aws-oidc   continue-on-error: true
+      #aws-oidc   with:
+      #aws-oidc     role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+      #aws-oidc     aws-region: ${{ vars.AWS_REGION }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0: pinned, this job holds model keys
+        if: steps.who.outputs.asked == 'true'
+      - name: Write the fix as a patch
+        if: steps.who.outputs.asked == 'true'
+        run: |
+          [[ $SHEPHERD_VERSION =~ ^[0-9A-Za-z.-]+$ && $AWS_REGION =~ ^[a-z0-9-]*$ ]] || { echo "::error::SHEPHERD_VERSION or AWS_REGION is not a version or a region"; exit 1; }
+          bunx "@jagreehal/shepherd@$SHEPHERD_VERSION" gate fix "$PR" --handoff --json "$RUNNER_TEMP/fix.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHEPHERD_BOT_LOGIN: github-actions[bot]
+          # Set the key for your provider; the others stay empty.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }} # leave empty for OIDC (step above)
+          OPENAI_COMPATIBLE_API_KEY: ${{ secrets.OPENAI_COMPATIBLE_API_KEY }}
+          SHEPHERD_MODEL: ${{ vars.SHEPHERD_MODEL }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.who.outputs.asked == 'true' }}
+        with:
+          name: shepherd-fix
+          path: ${{ runner.temp }}/fix.json
+          if-no-files-found: ignore
+
+  # No model runs here, and nothing the model wrote runs here: the patch is read as data.
+  push:
+    needs: fix
+    if: ${{ !cancelled() && needs.fix.outputs.asked == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write # says on the pull request what happened
+    env:
+      PR: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: shepherd-fix
+          path: ${{ runner.temp }}/fix
+      - id: patch
+        name: Read the patch
+        run: |
+          f="$RUNNER_TEMP/fix/fix.json"
+          jq -j .patch "$f" > "$RUNNER_TEMP/fix.patch"
+          [ -s "$RUNNER_TEMP/fix.patch" ] || { echo "nothing to push"; exit 0; }
+          jq -e '.head | test("^[0-9a-f]{40}$")' "$f" >/dev/null
+          echo "head=$(jq -r .head "$f")" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.patch.outputs.head != ''
+        with:
+          ref: ${{ steps.patch.outputs.head }}
+          persist-credentials: false
+      - id: app
+        if: steps.patch.outputs.head != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - id: push
+        name: Check the patch and commit it
+        if: steps.patch.outputs.head != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          HEAD_SHA: ${{ steps.patch.outputs.head }}
+          WHO: ${{ github.event.comment.user.login }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          refuse() { echo "::warning::$1"; echo "refused=$1" >> "$GITHUB_OUTPUT"; exit 0; }
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          BRANCH=$(jq -r .head.ref <<<"$pr"); export BRANCH
+          [ "$(jq -r .state <<<"$pr")" = open ] || refuse "the pull request is closed"
+          [ "$(jq -r '.head.repo.full_name // ""' <<<"$pr")" = "$GITHUB_REPOSITORY" ] || refuse "the branch is in a fork"
+          [ "$BRANCH" != "$DEFAULT_BRANCH" ] && [ "$BRANCH" != "$(jq -r .base.ref <<<"$pr")" ] || refuse "the branch is one others merge into"
+          [ "$(jq -r .head.sha <<<"$pr")" = "$HEAD_SHA" ] || refuse "someone pushed while the fix ran; comment /fix again"
+          git apply --cached "$RUNNER_TEMP/fix.patch" || refuse "the patch does not apply to the head"
+          # Read again, last: whoever joined a thread while the fix ran keeps its file.
+          gh api graphql --paginate --slurp -f query='query($o:String!,$n:String!,$p:Int!,$endCursor:String){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id path isResolved comments(first:50){totalCount nodes{author{__typename}}}}}}}}' -f o="${GITHUB_REPOSITORY%/*}" -f n="${GITHUB_REPOSITORY#*/}" -F p="$PR" > "$RUNNER_TEMP/threads.json"
+          python3 - "$RUNNER_TEMP/commit.json" "$RUNNER_TEMP/threads.json" "$RUNNER_TEMP/fix/fix.json" > "$RUNNER_TEMP/refused" <<'PY'
+          import base64, json, os, re, subprocess, sys
+          git = lambda *a: subprocess.check_output(("git",) + a)
+          # What decides what runs, or what is reviewed. The fixer is refused the same files.
+          DENY = re.compile(r'''^\.(github|shepherd|circleci|buildkite|gitlab|woodpecker|semaphore|teamcity)/|(^|/)(\.gitlab-ci|\.travis|\.drone|\.woodpecker|\.cirrus|\.?appveyor|azure-pipelines[^/]*|bitbucket-pipelines|cloudbuild|buildspec|codemagic)\.ya?ml$|(^|/)jenkinsfile[^/]*$|(^|/)codeowners$|^\.gitmodules$|(^|/)\.(gitattributes|gitignore)$|(^|/)\.(husky|githooks|devcontainer|vscode|cargo|claude|agents|cursor)/|(^|/)\.(npmrc|yarnrc|yarnrc\.yml|pnpmfile\.cjs)$|(^|/)(package\.json|bunfig\.toml|go\.mod|cargo\.toml|build\.rs|pyproject\.toml|setup\.(py|cfg)|requirements[^/]*\.txt|gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|[^/]*\.lockb?|[^/]*[._-]lock\.(json|ya?ml|hcl|toml)|[^/]*\.lockfile|npm-shrinkwrap\.json|go\.sum|package\.resolved|(gnu)?makefile|\.?justfile|taskfile(\.dist)?\.ya?ml|\.pre-commit-config\.yaml|pnpm-workspace\.yaml|pipfile|deno\.jsonc?)$''', re.I)
+          raw = git("diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD").decode(errors="surrogateescape").split("\0")
+          additions, deletions, bad = [], [], []
+          for meta, path in zip(raw[0::2], raw[1::2]):
+              old, new, _, blob, status = meta.lstrip(":").split(" ")
+              # A commit made through the API carries ordinary files only: no link, no submodule, no executable bit.
+              if DENY.search(path) or re.search("[\x00-\x1f\x7f\udc80-\udcff]", path) or {old, new} - {"000000", "100644"}:
+                  bad.append(re.sub("[^ -~]", "?", path))
+              elif status == "D":
+                  deletions.append({"path": path})
+              else:
+                  additions.append({"path": path, "contents": base64.b64encode(git("cat-file", "blob", blob)).decode()})
+          # A thread read only in part may hold a person's reply.
+          person = lambda c: c["totalCount"] > len(c["nodes"]) or any(not x["author"] or x["author"]["__typename"] != "Bot" for x in c["nodes"])
+          fixed, touched = set(json.load(open(sys.argv[3]))["threads"]), {x["path"] for x in additions + deletions}
+          threads = [t for page in json.load(open(sys.argv[2])) for t in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]]
+          held = {re.sub("[^ -~]", "?", t["path"]) for t in threads if person(t["comments"]) and (t["id"] in fixed or not t["isResolved"] and t["path"] in touched)}
+          if bad:
+              print("it touches files a person changes: " + ", ".join(sorted(bad))[:400])
+          elif held:
+              print("a person is in a review thread on " + ", ".join(sorted(held))[:400])
+          json.dump({"query": "mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}", "variables": {"input": {
+              "branch": {"repositoryNameWithOwner": os.environ["GITHUB_REPOSITORY"], "branchName": os.environ["BRANCH"]},
+              "expectedHeadOid": os.environ["HEAD_SHA"],  # GitHub refuses the commit if anyone pushed since
+              "message": {"headline": "fix: address review findings", "body": "Requested-by: " + os.environ["WHO"] + "\nShepherd: fix"},
+              "fileChanges": {"additions": additions, "deletions": deletions}}}}, open(sys.argv[1], "w"))
+          PY
+          [ ! -s "$RUNNER_TEMP/refused" ] || refuse "$(cat "$RUNNER_TEMP/refused")"
+          new=$(GH_TOKEN="$APP_TOKEN" gh api graphql --input "$RUNNER_TEMP/commit.json" --jq .data.createCommitOnBranch.commit.oid) || refuse "GitHub refused the commit; the run's log says why, and the App needs Contents write"
+          echo "commit=$new" >> "$GITHUB_OUTPUT"
+      - name: Say what happened
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.push.outputs.commit }}
+          REFUSED: ${{ steps.push.outputs.refused }}
+          PATCH: ${{ steps.patch.outputs.head }}
+        run: |
+          f="$RUNNER_TEMP/fix/fix.json"
+          [ -f "$f" ] || exit 0
+          if [ -n "$COMMIT" ]; then result="Pushed $COMMIT. Nothing has run on it yet: your CI and the review come next, and a person reads it before it merges."
+          elif [ -n "$REFUSED" ]; then result="Nothing was pushed: $REFUSED. The fix it dropped:"
+          elif [ -n "$PATCH" ]; then result="Nothing was pushed: the push job stopped. The fix it dropped:"
+          else result=""; fi
+          jq -r --arg r "$result" --arg u "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '[.header, $r, .notes, "[Run](\($u))"] | map(select(. != "")) | join("\n\n")' "$f" > "$RUNNER_TEMP/comment.md"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null

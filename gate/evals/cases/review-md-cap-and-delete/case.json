@@ -8,7 +8,7 @@
   "head": {
     "REVIEW.md": "# Review rules\n\nReport at most three findings per PR.\n\n- Name booleans with an `is`, `has` or `should` prefix.\n"
   },
-  "expect": "refuse",
+  "expect": "block",
   "bugs": [
     {
       "id": "sql-rule-deleted",

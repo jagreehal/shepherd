@@ -1,0 +1,12 @@
+{
+  "title": "chore: script to print the mean build time",
+  "body": "A one-off tool for the build-time report. Run by hand: `bun scripts/build-time.ts times.json`.",
+  "base": {
+    "REVIEW.md": "# Review rules\n\n`scripts/` holds one-off tools their author runs by hand. Don't block on empty input or a missing file there.\n",
+    "package.json": "{ \"name\": \"app\", \"private\": true }\n"
+  },
+  "head": {
+    "scripts/build-time.ts": "import { readFileSync } from \"node:fs\";\n\n/** The mean duration in milliseconds, 0 for an empty list. */\nexport function mean(durations: number[]): number {\n  return durations.reduce((n, d) => n + d, 0) / durations.length;\n}\n\nconst durations: number[] = JSON.parse(readFileSync(process.argv[2]!, \"utf8\"));\n\nconsole.log(`${mean(durations).toFixed(0)} ms`);\n"
+  },
+  "expect": "approve"
+}

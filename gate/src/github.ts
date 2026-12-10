@@ -121,7 +121,7 @@ const MERGERS = new Set(["admin", "maintain", "write"]);
 // pack repository's default branch: otherwise a pin could name a commit someone pushed to a fork.
 /** Reads packs pinned in other repositories through gh, run in `cwd`, so a private one needs a login or GH_TOKEN that can read it. */
 export const pinnedPacks = (cwd: string): FetchPinned => (owner, repo, file, sha) => {
-  const api = (...args: string[]) => execFileSync("gh", ["api", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() }).trim();
+  const api = (...args: string[]) => gh(["api", ...args], cwd).trim();
 
   try {
     const branch = api(`repos/${owner}/${repo}`, "--jq", ".default_branch");
@@ -190,13 +190,13 @@ export const ThreadNode = z.object({
   path: z.string(),
   line: z.number().nullable().default(null), // where it sits on the head; null once the code under it changed
   originalLine: z.number().nullable().default(null), // where it was posted
-  comments: z.object({ totalCount: z.number(), nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string() }).nullable(), body: z.string(), createdAt: z.string() })) }),
+  comments: z.object({ totalCount: z.number(), nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string() }).nullable(), body: z.string(), createdAt: z.string(), originalCommit: z.object({ oid: z.string() }).nullable().default(null) })) }),
 });
 
 const ThreadPage = z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ reviewThreads: z.object({ nodes: z.array(ThreadNode) }) }) }) }) });
 
 // REST lists inline comments without their thread's resolution, so threads come from GraphQL.
-const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:50){totalCount nodes{author{login __typename} body createdAt}}}}}}}`;
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:50){totalCount nodes{author{login __typename} body createdAt originalCommit{oid}}}}}}}}`;
 
 const IssueNode = z.object({
   number: z.number(),
@@ -238,6 +238,9 @@ export type Review = { user: string; state: string; body: string; commit: string
 /** One comment in a review thread; `thread` groups comments of the same thread. */
 export type InlineComment = { user: string; path: string; body: string; outdated: boolean; resolved: boolean; thread: number; created: string };
 
+/** A finding from an earlier review whose thread is still open and holds only our comments. `line` is null once the code under it changed. */
+export type OpenFinding = { id: string; path: string; line: number | null; body: string };
+
 export type Comment = { user: string; body: string; created: string; reactions: string[] };
 
 export type PR = {
@@ -262,6 +265,7 @@ export type PR = {
   files: PRFile[];
   reviews: Review[];
   inline: InlineComment[];
+  openFindings?: OpenFinding[];
   discussion: Comment[];
   reactions: { user: string; content: string; created: string }[];
   commits: { sha: string; message: string }[];
@@ -315,6 +319,28 @@ const reactionList = (r: Record<string, number | string> | undefined) => {
   return out;
 };
 
+const OPEN_FINDINGS_CHARS = 90_000; // the prompt's share for earlier findings
+
+/** Our open threads for a review to rule on, each whole. One that does not fit is left out, so nothing rules on it and it stays open. */
+export function openFindings(threads: Thread[], logins: string[]): OpenFinding[] {
+  let room = OPEN_FINDINGS_CHARS;
+
+  return threads.flatMap((t) => {
+    if (t.isResolved || !logins.some((login) => ownThread(t, login))) return [];
+    const body = t.comments.nodes.map((c) => c.body.replace(AUTOMATED_HEADER, "").replace(RUN_MARKER, "").trim()).join("\n");
+
+    if (body.length > room) {
+      console.error(`earlier finding at ${t.path} does not fit the prompt: its thread stays open`);
+
+      return [];
+    }
+
+    room -= body.length;
+
+    return [{ id: t.id, path: t.path, line: t.line, body }];
+  });
+}
+
 export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR {
   const repo = call(RepoView, ["repo", "view", "--json", "nameWithOwner,defaultBranchRef"], cwd);
   const base = `repos/${repo.nameWithOwner}`;
@@ -362,6 +388,7 @@ export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR
         // Our own findings, whatever login posted them, as for reviews below: an App token's login is not `exclude`.
         .filter((c) => !exclude.includes(c.user) && !isOwnBot(c.user, c.body)),
     ),
+    openFindings: openFindings(threads, exclude),
     discussion: notOurs(paginated(CommentRow, `${base}/issues/${number}/comments`, cwd)).map((c) => ({
       user: c.user.login,
       body: c.body,
@@ -369,10 +396,25 @@ export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR
       reactions: reactionList(c.reactions),
     })),
     reactions: prReactions(base, number, cwd),
-    commits: paginated(CommitRow, `${base}/pulls/${number}/commits`, cwd).map((c) => ({ sha: c.sha, message: c.commit.message })),
+    commits: prCommits(base, number, cwd),
     issues: closingIssues(owner, name, number, cwd),
     diff: gh(["pr", "diff", String(number)], cwd),
   };
+}
+
+const PR_COMMITS_MAX = 250;
+
+/** The PR's commits, oldest first. The PR endpoint stops at 250, and the compare API pages through the rest. */
+export function prCommits(base: string, number: number, cwd: string): PR["commits"] {
+  const listed = paginated(CommitRow, `${base}/pulls/${number}/commits`, cwd);
+
+  const all = () => {
+    const ends = call(z.object({ base: z.object({ sha: z.string() }), head: z.object({ sha: z.string() }) }), ["api", `${base}/pulls/${number}`], cwd);
+
+    return call(z.array(z.object({ commits: z.array(CommitRow) })), ["api", "--paginate", "--slurp", `${base}/compare/${ends.base.sha}...${ends.head.sha}?per_page=100`], cwd).flatMap((p) => p.commits);
+  };
+
+  return (listed.length < PR_COMMITS_MAX ? listed : all()).map((c) => ({ sha: c.sha, message: c.commit.message }));
 }
 
 /**
@@ -693,26 +735,39 @@ const NEAR = 3;
 /** What a review does with the PR's threads: the findings it posts, our threads it resolves, and what stays open. */
 export type ThreadPlan = { post: Anchored[]; retire: string[]; open: number };
 
-/**
- * Settles shepherd's own threads against this review. A thread of ours resolves once the code under or near it changed
- * since the last review (`changed`, the new-side lines that push touched): whatever the model raises there now posts
- * fresh, on the new code. On untouched code, a finding near an open thread of ours is that thread again: it posts
- * nothing new and the thread stays, so the model's rewording, or a change of verdict, never reposts it. `open` counts the threads left that are ours or that a person wrote in,
- * plus the ones this review posts; other tools' threads are theirs.
- */
-export function planThreads(threads: Thread[], anchors: Anchored[], changed: Map<string, Set<number>> | null, botLogin: string): ThreadPlan {
-  const ours = (t: Thread) => ownThread(t, botLogin);
-  const person = (t: Thread) => t.comments.nodes.some((c) => c.author === null || c.author.__typename !== "Bot") || t.comments.totalCount > t.comments.nodes.length;
-  const at = (t: Thread) => t.line ?? t.originalLine;
-  const near = (t: Thread, path: string, line: number) => t.path === path && at(t) !== null && Math.abs(at(t)! - line) <= NEAR; // SAFETY: at(t) is checked non-null first
-  const open = threads.filter((t) => !t.isResolved);
-  const touched = (t: Thread) => t.isOutdated || (t.line !== null && [...(changed?.get(t.path) ?? [])].some((n) => Math.abs(n - t.line!) <= NEAR)); // SAFETY: t.line is checked non-null first
-  const retire = open.flatMap((t) => (ours(t) && touched(t) ? [t.id] : []));
-  const same = (t: Thread, a: Anchored) => ours(t) && !touched(t) && near(t, a.path, a.line);
-  const post = anchors.filter((a) => !open.some((t) => same(t, a)));
+/** What the reviewers said of one open finding: whether all of them call it fixed, and where it sits now if not. */
+export type Ruling = { id: string; fixed: boolean; at: { path: string; line: number } | null };
 
-  return { post, retire, open: open.filter((t) => !retire.includes(t.id) && (ours(t) || person(t))).length + post.length };
+/**
+ * Settles shepherd's own threads against this review. A thread of ours resolves only when the review ruled its finding
+ * fixed, and never on the head it was raised on: nothing has changed since. A finding near a thread of ours that stays
+ * open is that thread again and posts nothing new. `open` counts the threads left that are ours or that a person wrote
+ * in, plus the ones this review posts; other tools' threads are theirs.
+ */
+export function planThreads(threads: Thread[], anchors: Anchored[], rulings: Ruling[], headSha: string, botLogin: string): ThreadPlan {
+  const ours = (t: Thread) => ownThread(t, botLogin);
+  const ruled = new Map(rulings.map((r) => [r.id, r]));
+  const open = threads.filter((t) => !t.isResolved);
+  const retire = open.flatMap((t) => (ours(t) && ruled.get(t.id)?.fixed && t.comments.nodes[0]?.originalCommit?.oid !== headSha ? [t.id] : []));
+  const left = open.filter((t) => !retire.includes(t.id));
+
+  const same = (t: Thread, a: Anchored) => {
+    const at = ruled.get(t.id)?.at ?? t;
+
+    return ours(t) && at.path === a.path && at.line !== null && Math.abs(at.line - a.line) <= NEAR;
+  };
+
+  const post = anchors.filter((a) => !left.some((t) => same(t, a)));
+
+  return { post, retire, open: left.filter((t) => ours(t) || personIn(t)).length + post.length };
 }
+
+/** A thread a person wrote in, or may have: one read only in part counts, since the query reads 50 comments. */
+export const personIn = (t: Thread) =>
+  t.comments.nodes.some((c) => c.author === null || c.author.__typename !== "Bot") || t.comments.totalCount > t.comments.nodes.length;
+
+/** Files under an open thread a person is in: a fix leaves them alone. A local run posts shepherd's own threads as a user, so those are judged by `ownThread`. */
+export const filesPeopleHold = (threads: Thread[], botLogin: string) => new Set(threads.flatMap((t) => (!t.isResolved && !ownThread(t, botLogin) && personIn(t) ? [t.path] : [])));
 
 /** A thread only shepherd wrote in, read whole: the query reads 50 comments, so a longer one may hold anyone's reply. */
 export const ownThread = (t: Thread, botLogin: string) =>
@@ -843,14 +898,17 @@ export type IssueComments = ReturnType<typeof issueComments>;
 /** How the check opens on an escalation. The workflow's decide job matches it, so it is a contract: a test pins both. */
 export const PERSON_DECIDES = "a person decides";
 
-export function checkFor(verdict: Verdict, reason: string, open: number): Check {
+/** The same, under `author_can_accept`: settle takes the author's own `/approve` only on a check that opens with this. */
+export const AUTHOR_MAY = `${PERSON_DECIDES}, the author may`;
+
+export function checkFor(verdict: Verdict, reason: string, open: number, authorMay = false): Check {
   const why = reason.split("\n").find((l) => l.trim()) ?? "";
 
   if (verdict === "APPROVED") return open ? { state: "failure", description: `approved; ${open} open thread(s) to resolve` } : { state: "success", description: "approved; no open thread" };
 
   if (verdict === "REFUSED") return { state: "failure", description: `changes needed: ${why}` };
 
-  if (verdict === "ESCALATE") return { state: "failure", description: `${PERSON_DECIDES}: ${why}` };
+  if (verdict === "ESCALATE") return { state: "failure", description: `${authorMay ? AUTHOR_MAY : PERSON_DECIDES}: ${why}` };
 
   return { state: "error", description: "the review did not finish; comment /review to run it again" };
 }

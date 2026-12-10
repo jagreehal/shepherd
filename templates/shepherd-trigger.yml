@@ -1,0 +1,44 @@
+# shepherd-trigger: starts shepherd's review. Installed with shepherd.yml, by `shepherd workflows`.
+#
+# GitHub runs this file as the pull request has it, so it holds no model key and does one thing: it asks for shepherd.yml
+# to run from the default branch, with the pull request's number. A pull request that edits either file changes
+# nothing about how it is reviewed. A fork's token cannot start it: someone who can push comments `/review` there.
+name: shepherd-trigger
+on:
+  pull_request:
+    # `converted_to_draft` and `unlabeled` withdraw the check: the draft and label skip paths reset it. `edited`
+    # reviews a base retarget, which changes the diff without moving the head.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, edited]
+  # A person decides an escalation by approving the head, or takes that back by dismissing the approval. Any review
+  # settles the check again, so one submitted after resolving threads turns it green.
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  actions: write # starts shepherd.yml, and nothing else
+
+jobs:
+  start:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event_name == 'pull_request_review' || github.event.action != 'edited' || github.event.changes.base != null || (github.event.changes.body != null && github.event.sender.login == github.event.pull_request.user.login && contains(github.event.pull_request.body, '<!-- shepherd:review-changes -->')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the review from the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          for wait in 2 5 0; do
+            out=$(gh workflow run shepherd.yml --repo "$GITHUB_REPOSITORY" -f pr="$PR" -f event="$EVENT" 2>&1) && { echo "$out"; exit 0; }
+            echo "$out"
+            case "$out" in
+              *"HTTP 5"*) sleep "$wait" ;; # GitHub's own error. If it started the review anyway, the next start replaces it
+              # The pull request that installs or upgrades shepherd: the default branch cannot be asked yet.
+              *"HTTP 404"* | *"could not find any workflows"* | *workflow_dispatch*) echo "::warning::shepherd.yml on the default branch cannot be started yet. Merge this setup first, or comment /review."; exit 0 ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1

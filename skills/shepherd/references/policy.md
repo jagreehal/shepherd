@@ -36,12 +36,12 @@ recipes.
   failing job; incident runs them before calling a fix done. When empty, each
   runner finds the commands as its own skill says.
 - **`fixes.mode`**: how far fixing goes.
-  - `push` (default): fix, commit, push, as each skill says.
+  - `push`: fix, commit, push, as each skill says.
   - `local`: fix in the working tree; never commit, push, or resolve a
     thread. The review after a fix is `swarm --local` on the working tree,
     which leaves the receipt `shepherd local status` checks. Report "fixes
     left in the working tree".
-  - `suggest`: change no code. Triage, simplify, ci-repair and incident report
+  - `suggest` (default): change no code. Triage, simplify, ci-repair and incident report
     what they would fix and stop; review threads stay open for the author.
 - **`escalate.paths`**: globs a person must decide. No runner changes a
   matching file. A finding whose fix needs one is deferred to the author with

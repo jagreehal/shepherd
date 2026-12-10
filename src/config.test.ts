@@ -32,6 +32,14 @@ describe("policy layering", () => {
     expect(p.recipes.pr?.source).toBe("built-in");
   });
 
+  test("fixes stay suggestions until a policy names a mode", () => {
+    const mode = (map: Record<string, string>) => loadPolicy(files(map), noFetch, null).fixes;
+
+    expect(mode({})).toEqual({ value: { mode: "suggest" }, source: "built-in" });
+    expect(mode({ ".shepherd/config.yml": "checks: { unit: { command: bun test } }\n" }).value.mode).toBe("suggest");
+    expect(mode({ ".shepherd/config.yml": "fixes: { mode: push }\n" })).toEqual({ value: { mode: "push" }, source: ".shepherd/config.yml" });
+  });
+
   test("the older lenses.yml still loads when there is no config.yml", () => {
     const p = loadPolicy(files({ ".shepherd/lenses.yml": "lenses:\n  react: { skill: react-rules }\n" }), noFetch, null);
 

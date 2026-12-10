@@ -28,12 +28,20 @@ export const VerdictSchema = z.object({
   verdict: z.enum(["APPROVE", "REFUSE", "ESCALATE"]),
   reasoning: z.string().describe("1-2 sentences: your judgment call, not a code review. Plain language, no tier codes."),
   risk: z.enum(["low", "medium", "high"]).describe("What merging this head as it stands could break, counting the issues you found. high: data loss, a security hole, a wrong charge, or callers broken. medium: a contained bug, or a risk you could not verify. low: contained, reversible, or style only."),
-  issues: z.array(z.string()).describe(`Blocking issues only: each one is a reason for this verdict that the author must fix. Start with file:line and a short title. For a bug, give the input, what the code does and what it should. End with the fix. A ${STANDARDS_FILE} breach goes in standards, never here, unless it is also a wrong result you can show for an ordinary input. Empty array if none.`),
+  issues: z.array(z.string()).describe(`Blocking issues only: each one is a reason for this verdict that the author must fix. Start with file:line and a short title. For a bug, give the input, what the code does and what it should. End with the fix. A ${STANDARDS_FILE} breach goes in standards, not here, unless its rule says a breach blocks or goes to a person (quote the rule), or it is also a wrong result you can show for an ordinary input. Empty array if none.`),
   notes: z.array(z.string()).default([]).describe("Non-blocking observations: refuted concerns, follow-ups, things worth knowing. Never repeat an issue here. Empty array if none."),
   standards: z
     .array(z.object({ source: z.string(), finding: z.string() }))
     .default([])
-    .describe(`Each place the diff's added lines break a rule in a ${STANDARDS_FILE} the prompt quotes, after its paths to skip and caps. source: the path the rule's heading or include marker gives, exactly. finding: file:line and a short title, the rule quoted, then the fix. Never blocking and never changes the verdict. Empty array if none.`),
+    .describe(`Each place the diff's added lines break a rule in a ${STANDARDS_FILE} the prompt quotes, after its paths to skip and caps. source: the path the rule's heading or include marker gives, exactly. finding: file:line and a short title, the rule quoted, then the fix. A breach listed here never changes the verdict. Empty array if none.`),
+  waived: z
+    .array(z.object({ source: z.string(), finding: z.string() }))
+    .default([])
+    .describe(`Each finding you would have blocked on, had a ${STANDARDS_FILE} rule not said it doesn't block or isn't reported. Never repeat one in issues or notes. source: the path the rule's heading or include marker gives, exactly. finding: file:line, what is wrong, then the rule quoted. Empty array if none.`),
+  threads: z
+    .array(z.object({ id: z.string(), status: z.enum(["fixed", "open", "unsure"]), evidence: z.string() }))
+    .default([])
+    .describe("One entry for each open finding the prompt lists from earlier reviews, by its id. Read the code the finding was about, wherever it went, and check every concern it names. A line that only changed, moved or was renamed or reformatted fixes nothing. fixed: every concern is gone. open: any part remains. unsure: you could not tell. evidence: file:line, then what settles it, or where the concern sits now. A finding still open that blocks also goes in issues. Empty array if the prompt lists none."),
   next_steps: z.string().describe("Empty on APPROVE. Otherwise what the author does next: who to ask, which comment to address."),
   change_summary: z.string().describe("What changed, for a teammate who never saw the PR. Own words, never quote the diff. Under 600 chars."),
   safe_because: z
@@ -315,6 +323,9 @@ export const independentReviewers = (pr: PR) =>
     ),
   ].sort();
 
+/** The short id an open finding goes by in the prompt and the verdict: a model copies it without slips. */
+export const findingId = (index: number) => `T${index + 1}`;
+
 export function buildPrompt(input: ReviewInput): string {
   const { pr } = input;
   const line = (s: string) => `  - ${s}`;
@@ -435,6 +446,9 @@ export function buildPrompt(input: ReviewInput): string {
     "Inline comments:",
     ...inline,
     "",
+    ...(pr.openFindings?.length
+      ? ["Open findings from shepherd's earlier reviews (rule on each in `threads`):", ...pr.openFindings.map((f, i) => line(`${findingId(i)} ${oneLine(f.path, 300)}${f.line === null ? " [the code there changed]" : `:${f.line}`}: ${sanitize(f.body, Infinity)}`)), ""] // whole: a ruling on part of a finding would resolve all of it
+      : []),
     "Discussion comments:",
     ...discussion,
     "",
@@ -496,6 +510,16 @@ export function converged(result: Reached, rounds: number): Reached {
   return { verdict: "ESCALATE", body: `Round ${rounds + 1} on this PR, after ${rounds} refusals: a person should reconsider the approach. ${result.body}` };
 }
 
+/** Names the rule packs no reviewer read, one line each: a parse error's later lines quote the file. */
+export const unreadRules = (unread: string[]) => `These team rules did not reach the review: ${unread.map((u) => oneLine(u.split("\n")[0]!, 300)).join("; ")}.`;
+
+/** An approval reached without every configured rule pack goes to a person. */
+export function heldForRules(result: Reached, unread: string[]): Reached {
+  if (result.verdict !== "APPROVED" || !unread.length) return result;
+
+  return { verdict: "ESCALATE", body: `${unreadRules(unread)} Fix them and comment \`/review\`, or a person approves.\n\n${result.body}` };
+}
+
 /**
  * A high-risk approval must rest on a fact the reviewer checked. It takes the verdict after any second
  * opinion, never the primary's own: a disagreement has already escalated and must stay escalated. One that names no fact, or only
@@ -512,6 +536,19 @@ export function assured(outcome: Combined): Combined {
   return { verdict: "ESCALATE", llm: { ...llm, reasoning: `High-risk approval without checked assurance. ${fact} ${llm.reasoning}`, next_steps: llm.next_steps || "A human confirms the fact the change is safe because of." } };
 }
 
+/**
+ * The commits `/fix` pushed (by their trailer) that nobody has read: none at or before a head approved by a person who
+ * can push, or by the author's own `/approve` where the policy lets them.
+ */
+export function unseenFixes(pr: Pick<PR, "author" | "commits" | "reviews">, authorMay: boolean, canPush: (login: string) => boolean): string[] {
+  const fixes = (from: number) => pr.commits.slice(from).flatMap((c) => (/^Shepherd: fix$/m.test(c.message) ? [c.sha] : []));
+
+  if (!fixes(0).length) return [];
+  const said = pr.reviews.filter((r) => !r.user.endsWith("[bot]") && (r.state === "APPROVED" || (authorMay && r.user === pr.author && r.state === "COMMENTED" && r.body.trim() === "/approve")) && canPush(r.user));
+
+  return fixes(1 + Math.max(-1, ...said.map((r) => pr.commits.findIndex((c) => c.sha === r.commit))));
+}
+
 export type Combined = { verdict: LLMVerdict["verdict"]; llm: LLMVerdict };
 
 /** Two reviewers from different families: agreement stands, disagreement escalates with both reasonings. */
@@ -520,9 +557,11 @@ export function combine(primary: Backend, llm: LLMVerdict, opinion: Opinion): Co
     // Each approval must hold on its own: a second reviewer who calls it high risk needs a checked fact too.
     const second = assured({ verdict: "APPROVE", llm: opinion });
 
-    if (second.verdict === "APPROVE") return { verdict: "APPROVE", llm };
+    const waived = [...llm.waived, ...opinion.waived];
 
-    return { verdict: "ESCALATE", llm: { ...llm, reasoning: `${opinion.backend}: ${second.llm.reasoning}`, risk: "high", next_steps: second.llm.next_steps } };
+    if (second.verdict === "APPROVE") return { verdict: "APPROVE", llm: { ...llm, waived } };
+
+    return { verdict: "ESCALATE", llm: { ...llm, waived, reasoning: `${opinion.backend}: ${second.llm.reasoning}`, risk: "high", next_steps: second.llm.next_steps } };
   }
 
   return {
@@ -534,6 +573,7 @@ export function combine(primary: Backend, llm: LLMVerdict, opinion: Opinion): Co
       issues: [...llm.issues, ...opinion.issues.map((i) => `${opinion.backend}: ${i}`)],
       notes: [...llm.notes, ...opinion.notes.map((i) => `${opinion.backend}: ${i}`)],
       standards: [...llm.standards, ...opinion.standards.map((s) => ({ ...s, finding: `${opinion.backend}: ${s.finding}` }))],
+      waived: [...llm.waived, ...opinion.waived],
       next_steps: opinion.next_steps || llm.next_steps || "A human decides.",
     },
   };
@@ -552,13 +592,13 @@ export async function review(backend: Backend, input: ReviewInput, guidance: str
 
   const reviewed = backend === "claude" ? viaClaudeCode(system, prompt, repoRoot, verbose) : backend === "codex" ? viaCodex(system, prompt, repoRoot, verbose) : await viaModel(backend === "api" ? setting("model") : backend, system, prompt, repoRoot, input, verbose);
 
-  return { ...reviewed, reasoning: unescaped(reviewed.reasoning), issues: reviewed.issues.map(unescaped), notes: reviewed.notes.map(unescaped), standards: reviewed.standards.map((s) => ({ ...s, finding: unescaped(s.finding) })), next_steps: unescaped(reviewed.next_steps) };
+  return { ...reviewed, reasoning: unescaped(reviewed.reasoning), issues: reviewed.issues.map(unescaped), notes: reviewed.notes.map(unescaped), standards: reviewed.standards.map((s) => ({ ...s, finding: unescaped(s.finding) })), waived: reviewed.waived.map((w) => ({ ...w, finding: unescaped(w.finding) })), next_steps: unescaped(reviewed.next_steps) };
 }
 
 /** A verdict with its issues and notes sharing `max` characters and the other fields capped. The evidence bundle keeps them whole. */
 export function shortened<T extends LLMVerdict>(llm: T, max: number): T {
   const cap = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}… (cut to fit; the evidence bundle has it whole)` : s);
-  const each = Math.floor(max / Math.max(1, llm.issues.length + llm.notes.length + llm.standards.length));
+  const each = Math.floor(max / Math.max(1, llm.issues.length + llm.notes.length + llm.standards.length + llm.waived.length));
 
   return {
     ...llm,
@@ -569,6 +609,7 @@ export function shortened<T extends LLMVerdict>(llm: T, max: number): T {
     issues: llm.issues.map((i) => cap(i, each)),
     notes: llm.notes.map((n) => cap(n, each)),
     standards: llm.standards.map((s) => ({ ...s, finding: cap(s.finding, each) })),
+    waived: llm.waived.map((w) => ({ ...w, finding: cap(w.finding, each) })),
   };
 }
 
@@ -645,7 +686,7 @@ export const parseVerdict = (raw: string): LLMVerdict => {
  * they cannot approve.
  */
 export function withAdvice(denial: string, advice: LLMVerdict): string {
-  const findings = [...advice.issues.map((i) => `- ${i}`), ...advice.notes.map((n) => `- ${n} (not blocking)`)];
+  const findings = [...advice.issues.map((i) => `- ${i}`), ...advice.notes.map((n) => `- ${n} (not blocking)`), ...advice.waived.map((w) => `- ${w.finding} (not blocking, by \`${w.source}\`)`)];
 
   return [denial, "", `**Advisory review (cannot approve)**: the model read the change anyway and said ${advice.verdict}.`, "", advice.reasoning, ...(findings.length ? ["", ...findings] : [])].join("\n");
 }
@@ -758,7 +799,7 @@ async function viaModel(modelId: string, system: string, prompt: string, repoRoo
     approves: (v) => v.verdict === "APPROVE",
   });
 
-  if (result.refused) return { verdict: "ESCALATE", reasoning: "Model declined to review.", risk: "high", issues: [], notes: [], standards: [], next_steps: "Human review.", change_summary: "", safe_because: null, run: result.run, unread: result.unread };
+  if (result.refused) return { verdict: "ESCALATE", reasoning: "Model declined to review.", risk: "high", issues: [], notes: [], standards: [], waived: [], threads: [], next_steps: "Human review.", change_summary: "", safe_because: null, run: result.run, unread: result.unread };
 
   return { ...(result.output ?? parseVerdict(result.text)), run: result.run, unread: result.unread };
 }

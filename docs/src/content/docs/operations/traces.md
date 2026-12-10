@@ -3,11 +3,11 @@ title: "Trace an iteration"
 description: "Export OpenTelemetry spans for each CI review and each local loop iteration, and send them to the collector garden reads from."
 ---
 
-Shepherd exports OpenTelemetry spans for two things: each review the CI job runs, and each iteration of the local `/shepherd <pr>` loop. It exports nothing until you set `OTEL_EXPORTER_OTLP_ENDPOINT`. [Garden](/shepherd/operations/gardener-telemetry/) reads these spans back to score runs and report review spend.
+Shepherd exports OpenTelemetry spans for two things: each review the CI job runs, and each iteration of the local `/shepherd <pr>` loop. It exports nothing until you name a collector: `telemetry.endpoint` under `review:` in `.shepherd/config.yml` for the CI review, and `OTEL_EXPORTER_OTLP_ENDPOINT` for local runs. [Garden](/shepherd/operations/gardener-telemetry/) reads these spans back to score runs and report review spend.
 
 ## Trace the review
 
-With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each review exports a `gate.review` span. The span carries:
+With `telemetry.endpoint` set, each review exports a `gate.review` span. The span carries:
 
 - **Review**: the verdict, repository, pull request, head and base SHAs, and tier.
 - **Usage**: tokens and cost.
@@ -17,7 +17,7 @@ To turn it on in GitHub Actions, follow these steps.
 
 **1. Add the endpoint and headers**
 
-In the environment the review job runs in, add `OTEL_EXPORTER_OTLP_ENDPOINT` as a variable and `OTEL_EXPORTER_OTLP_HEADERS` as a secret. `shepherd.yml` passes both to the job.
+Set `telemetry.endpoint` under `review:` in `.shepherd/config.yml`, and add `OTEL_EXPORTER_OTLP_HEADERS` as a secret in the environment the review job runs in.
 
 **2. Name the service**
 

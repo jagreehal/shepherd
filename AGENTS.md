@@ -42,8 +42,9 @@ to all of them.
   problem a gate names is ordinary work, and a deny-listed area still gets the
   human review the gate asks for. ci-repair classifies a gate's failing check as
   `gate` and never edits code for it.
-- **Fixing is the default.** Any concrete, local finding is fixed at any
-  severity. A contract change to code the PR introduces is fixed the way the
+- **Fixing is opted into, then the default.** Without a `fixes.mode` in the
+  policy, Shepherd suggests and changes nothing. Under `local` or `push`, any
+  concrete, local finding is fixed at any severity. A contract change to code the PR introduces is fixed the way the
   reviewers recommend and listed as a choice to overrule. The author keeps the
   calls that are genuinely theirs: behaviour code outside the PR relies on,
   reviewers recommending different contracts, and fixes that would change what
@@ -58,33 +59,41 @@ to all of them.
   did not finish. It is set last, after the review posts and its threads are
   settled. An escalation turns `success` only when a person who can push
   approved the head the review read and no thread of shepherd's or a person's
-  is open; a refusal never does. `settle` reads approvals and threads from
+  is open; a refusal never does. Under `review.author_can_accept`, for a repository one
+  person works in, the author's own review of only `/approve` counts as that approval; no
+  skill or agent ever writes it. `settle` reads approvals and threads from
   GitHub each time it runs, never from the event alone.
-- **A thread resolves once the code under it changed.** A shepherd thread
-  resolves when the push changed the code under or near it, and what the
-  review raises there now posts fresh, on the new code. On untouched code, a
-  finding of the same grade near an open shepherd thread posts nothing new and
-  the thread stays; a finding the model does not repeat there stays open for a
-  person. A thread anyone else wrote in stays open. Open shepherd threads hold
-  an approval back.
+- **A thread resolves once its finding is fixed.** The reviewer sees each open
+  shepherd finding and rules it `fixed`, `open` or `unsure`, with evidence; only
+  `fixed` from every reviewer that ran resolves the thread, and never on the head
+  the finding was raised on. Changed, moved or reformatted code proves nothing,
+  and a finding the reviewer left out, or did not see whole, stays open. A finding near an open shepherd
+  thread posts nothing new and the thread stays. A thread anyone else wrote in
+  stays open. Open shepherd threads hold an approval back.
 - **A review shows what merging does.** Merge risk is what merging the head
   as it stands could break: high for data loss, security, money or broken
   callers. A refusal or an escalation reads at least medium.
-- **House rules never change the verdict; lenses are gates.** `AGENTS.md`,
-  `CLAUDE.md`, `REVIEW.md`, `CONTRIBUTING.md` and `CODING_STANDARDS.md` from
-  the default branch reach the reviewer as conventions, at the root and in each
-  directory above a changed file, the nearer one winning. `REVIEW.md` reads
-  as Claude Code Review reads it (`gate/src/review-md.ts`): `@` includes,
-  `.claude/skills/` and `.agents/skills/` skills, its limits and skipped
-  directories; what a limit leaves out is listed in the review. A `REVIEW.md`
-  breach posts as a line comment on any verdict, so triage fixes it, and holds
-  the check only as an open thread; on a stacked PR, whose diff GitHub cannot
-  anchor to, it is listed in the review only. A breach of the others is a note. A rule a
-  team wants to refuse a PR is a lens with a `gate`. Breaking a house rule is
-  never a refusal; relaxing one is, whether the PR edits a house-rule file or a
-  file one links to or includes. The one exception is a `REVIEW.md` edit that only adds
-  paths to skip, caps findings or lowers a severity: that escalates, and any
-  other relaxation in the same PR still refuses.
+- **`REVIEW.md` is the team's say over a review; every other house rule is a note.**
+  `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `CONTRIBUTING.md` and
+  `CODING_STANDARDS.md` from the default branch reach the reviewer, at the root
+  and in each directory above a changed file, the nearer one winning.
+  `REVIEW.md` wins over Shepherd's guidance on judgement: what blocks, what is
+  minor, what to leave out, and when a person decides. It never changes a gate, a
+  lens, or anything `.shepherd/config.yml` decides. A finding it stops from
+  blocking is listed in the review with its rule (`waived`), and `checkWaived`
+  turns one back into an issue, and an approval into an escalation, when no
+  `REVIEW.md` the review read governs that file. A rule covers only the findings
+  and paths it names. A breach posts as a line comment on any verdict, so triage
+  fixes it, and holds the check only as an open thread, unless its rule says it
+  blocks; on a stacked PR, whose diff GitHub cannot anchor to, it is listed in
+  the review only. `REVIEW.md` reads as Claude Code Review reads it
+  (`gate/src/review-md.ts`): `@` includes, `.claude/skills/` and
+  `.agents/skills/` skills, its limits and skipped directories; a skill's text
+  never waives, skips or caps, and what a limit leaves out is listed in the
+  review. Relaxing `REVIEW.md` or a file it includes escalates; relaxing any
+  other house rule or a linked file refuses, also when `REVIEW.md` includes the
+  same file. An approval goes to a person when a lens pack that covers the change
+  did not load or holds no rules.
 - **A base conflict is resolved by a merge, never a rebase,** and only where
   no decision hides in it: nothing under `escalate.paths` or a deferred thread,
   nothing risky, no choice of what the product does. A resolution changes the
@@ -101,11 +110,37 @@ to all of them.
   code. Shepherd's own process makes every GitHub write with the job's
   `github.token`, after the model returns. The job that holds the model keys
   has `contents: read`; resolving threads and setting the final check happen
-  in a second job with `contents: write`, no keys and nothing installed, which
+  in a second job with `contents: write`, no model key and nothing installed, which
   reads each thread again before it resolves it. No personal access token, no
-  persisted checkout token, no step that builds or runs the PR;
-  `src/cli.test.ts` pins this. Fixes in CI come back only as a tool
-  shepherd's process runs for the model, never as a token the model holds.
+  persisted checkout token, no step that builds or runs the PR. The job checks
+  out the default branch, since Bun runs the `bunfig.toml` it starts beside, and
+  shepherd fetches the head into its own worktree; `src/cli.test.ts` pins this. `/fix` keeps that split: see the next rule.
+- **A fix in CI is asked for, and a person reads it.** `shepherd-fix.yml` runs
+  only on a `/fix` comment from someone who can push, under `fixes.mode: push`.
+  The job with the model keys can't push: the model edits a throwaway checkout
+  through `gate/src/fix.ts`'s tools and returns a patch. The job with the App's
+  token runs no model and no PR code, and refuses a fork, a moved head, the
+  default or base branch, and `PROTECTED_PATHS`, whose one list a test pins in
+  both places. It has no validator to ask, so a risky fix goes to a person: a path in a
+  sensitive area (`sensitiveAreas`) is refused, and a separate run reads the
+  finished patch and drops it when it is risky or cannot be judged.
+  Files with an open thread a person is in stay untouched, and the push job
+  reads the threads again just before it commits. The
+  commit's `Shepherd: fix` trailer makes the review escalate until a person who
+  can push approves a head that includes it (`unseenFixes`); local runs never
+  use that trailer.
+- **The review runs from the default branch.** `shepherd.yml` starts only by
+  `workflow_dispatch` or a comment, so no PR supplies it.
+  `shepherd-trigger.yml` runs as the PR has it: it holds no key and only starts
+  the review. Keys live in a GitHub environment only the default branch can use.
+  Where a key is sent (`base_url`, the telemetry endpoint) comes from the
+  policy, never a repository variable, which anyone who can push can set.
+- **A signed check trusts only its signer.** With `--status-app` a GitHub App
+  sets the final `shepherd` status, its key in that environment and its token
+  limited to statuses. On a person's review `settle` reads the verdict from the
+  last status that signer set on the head, never from a review's text. Every
+  path that withdraws a verdict (a review starting, a draft, a missing label)
+  settles as that signer too, or its old approval would stand.
 - **Shepherd's package is the trust root.** The review job can still set the
   check, so whatever it installs could fake a verdict. Shepherd publishes as
   one bundled file with no runtime dependencies: `bunx` fetches nothing else.

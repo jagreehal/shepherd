@@ -21,7 +21,8 @@ Shepherd posts the review as a COMMENT. Its heading carries the verdict, the hea
 | **Safe because** | On an approval, the fact that makes the change safe, and whether the reviewer checked it |
 | **Earlier rounds** | The verdict on each earlier head of this pull request |
 | **Issues** | The findings behind the verdict, numbered so a reply can name "issue 2" |
-| **Coding standards** | Places the change breaks a `REVIEW.md` rule. They don't change the verdict, and each one holds the status only through its open thread |
+| **Coding standards** | Places the change breaks a `REVIEW.md` rule. They don't change the verdict unless the rule says so, and each one holds the status only through its open thread |
+| **Not blocking, by `REVIEW.md`** | Findings that would block, had your `REVIEW.md` not said otherwise, each with its rule |
 | **Notes** | Observations that don't block, including breaches of other house rules |
 | **House rules not fully applied** | Rules a size or include limit left out of this review |
 | **Fix with a coding agent** | On a refusal or escalation, a prompt to paste into your agent |
@@ -36,7 +37,7 @@ Find the heading in the first column:
 | --- | --- | --- |
 | ✅ `shepherd: APPROVED` | The review found nothing to block on | `success` once no thread of Shepherd's or a person's is open. Until then, `failure` with `approved; N open thread(s) to resolve` |
 | ❌ `shepherd: REFUSED` | A finding blocks approval | `failure`, `changes needed: …` |
-| 🙋 `shepherd: ESCALATE` | A person has to decide: a policy path changed, the reviewers disagreed, a high-risk approval rests on an unchecked fact, or the pull request reached its fourth refusal | `failure`, `a person decides: …`, until someone who can push approves the head |
+| 🙋 `shepherd: ESCALATE` | A person has to decide: a policy path changed, a test file was deleted, the reviewers disagreed, a high-risk approval rests on an unchecked fact, or the pull request reached its fourth refusal | `failure`, `a person decides: …`, until someone who can push approves the head |
 
 ### Inline comments
 
@@ -51,13 +52,13 @@ Shepherd also posts each `REVIEW.md` breach as an inline comment, on any verdict
 
 To clear a finding, push a fix or resolve its thread.
 
-- **Fix the issue**: change the code and push. Shepherd resolves its own thread once your push changes the code under or near it, then reviews the new code. Anything it raises there posts as a new thread.
+- **Fix the issue**: change the code and push. The next review checks each open Shepherd finding against your new code and resolves its thread when the whole concern is fixed, even if you fixed it somewhere else.
 - **Dismiss it without a code change**: resolve the thread yourself on GitHub. If the next review doesn't repeat the finding, the thread stays resolved.
 - **Explain or disagree**: reply to the comment. Shepherd never resolves a thread a person wrote in, so the thread stays open, and holds the status, until someone resolves it.
 
 GitHub sends no event for a resolved thread. After you resolve the last open thread, comment `/review` or submit any review, and Shepherd updates the status.
 
-On code nobody touched, Shepherd posts nothing new for a finding of the same grade near an open Shepherd thread. The existing thread stays, with its history.
+If part of the concern remains, or the review can't tell, the thread stays open with its history, and Shepherd posts nothing new for the same finding. Resolve it yourself if you disagree.
 
 ### Settle an escalation
 
@@ -67,9 +68,27 @@ The `settle` job applies these rules:
 
 - **Approval during the review**: an approval you gave while the review was still running counts.
 - **Latest decision**: each person's latest review counts, so dismissing your approval sets `failure` again.
-- **Pull requests from forks**: GitHub gives the approval event a read-only token, so Shepherd can't change the status. An escalated fork pull request stays `failure`, and someone allowed to bypass the branch rule merges it.
+- **Pull requests from forks**: GitHub gives the approval event a read-only token, so the approval can't set the status by itself. After approving, run `gh workflow run shepherd.yml -f pr=<number> -f event=pull_request_review`.
 
 An approval can't settle a refusal. The author changes the code.
+
+#### When you work alone
+
+GitHub doesn't let you approve your own pull request. If you're the only person who can push, let the author settle escalations. Set this in `.shepherd/config.yml` and merge it:
+
+```yaml
+review:
+  author_can_accept: true
+```
+
+To accept an escalation, read it, then open **Files changed**, choose **Submit review**, select **Comment**, and write only `/approve`. From a terminal, run `gh pr review <number> --comment --body /approve`.
+
+- **It covers one head**: a new push needs a new `/approve`, as it does with an approval.
+- **It settles escalations only**: a refusal and an open thread still hold the status at `failure`.
+- **It's off by default**: leave it off when someone else can approve. With it on, anyone who can push settles escalations of their own pull requests, and so can a coding agent signed in as them.
+- **Branch rules still apply**: if the default branch requires an approving review, GitHub asks for one from someone else.
+
+The setting takes effect once it's on the default branch. The pull request that adds it escalates too, so merge that one without the `shepherd` status, or before you require it. Run `/review` on a pull request that escalated earlier.
 
 ## Request a review
 
@@ -90,13 +109,14 @@ Post one of these as a comment on the pull request:
 | --- | --- |
 | `/review` | Reviews the pull request's current head from scratch |
 | `/gate` | Same as `/review` |
+| `/fix` | Fixes Shepherd's open findings in one commit, where [the fix workflow](/shepherd/integrations/github-actions/#fix-findings-from-a-comment) is set up |
 
 For a comment command to take effect, all of these have to hold:
 
 - **New top-level comment**: post it in the pull request's conversation. An inline comment on a diff line, the body of a review, or an edit to an earlier comment doesn't count.
 - **Command first**: start the comment with the command. Other text can follow it.
 - **Push access**: you can push to the repository. Shepherd asks GitHub's permission API, so access through a team counts, and Shepherd ignores anyone else's comment.
-- **Ready pull request**: the pull request isn't a draft, and it carries the trigger label if `review.label` is set.
+- **Ready pull request**, for `/review` and `/gate`: the pull request isn't a draft, and it carries the trigger label if `review.label` is set.
 
 ### When a push keeps the approval
 
@@ -110,7 +130,7 @@ Shepherd treats these pull requests differently:
 
 - **Drafts**: Shepherd doesn't review them and sets the status to `not reviewed: PR is a draft`. Mark the pull request ready to start a review.
 - **Missing trigger label**: with `review.label` set, Shepherd skips a pull request without the label the same way. Add the label to start a review.
-- **Forks**: GitHub gives a `pull_request` run from a fork no secrets, so the model can't run. Someone who can push comments `/review`, and the review runs in the base repository.
+- **Forks**: a pull request from a fork can't start the review. Someone who can push comments `/review`, and the review runs in the base repository.
 
 ### Stacked pull requests
 

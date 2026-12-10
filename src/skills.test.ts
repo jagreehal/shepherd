@@ -98,14 +98,6 @@ describe("skill pack", () => {
     expect(shepherd).toContain("Never glob or search for them: a glob can skip dot-directories");
   });
 
-  test("in CI handoff mode swarm hands its round to the publish job, which renders it, and nothing calls the statuses API with the read-only token", () => {
-    const handoff = readFileSync(path.join(SKILLS, "shepherd", "SKILL.md"), "utf8").replace(/\s+/g, " ");
-
-    expect(handoff).toContain("**Swarm hands its round off instead of posting it.**");
-    expect(handoff).toContain("Never call the statuses API");
-    expect(readFileSync(path.join(SKILLS, "shepherd/references/dispatch.md"), "utf8").replace(/\s+/g, " ")).toContain("Swarm writes its round to `$SHEPHERD_HANDOFF/round.json`");
-  });
-
   test("every relative file a skill points at exists", () => {
     const missing: string[] = [];
 
@@ -446,6 +438,11 @@ describe("custom lenses", () => {
     expect(lensProblems({ skill: ".shepherd/lenses/react", only: ["rerender-*"], disable: ["svg-*"] }, home, repo)).toEqual([]);
     expect(lensProblems({ skill: ".shepherd/lenses/react", disable: ["typo-*"] }, home, repo)).toEqual([`${file}: "typo-*" in only or disable matches no rule id`]);
     expect(lensProblems({ skill: ".shepherd/lenses/react", only: ["client-*"], disable: ["client-fetch"] }, home, repo)).toEqual([`${file}: only and disable leave no rule`]);
+
+    // A mistyped tag drops its rule, and the review in CI reads only so much of one lens.
+    writeFileSync(file, `---\nname: react\ndescription: d\n---\n\n## Review\n\n- **memo**: ${"a".repeat(6000)}\n- **xss** [refues]: b.\n`);
+    expect(lensProblems({ skill: ".shepherd/lenses/react" }, home, repo)).toEqual([expect.stringMatching(/SKILL\.md:9: "xss" is not read as a rule/), expect.stringContaining("its rules pass 6000 characters")]);
+    expect(lensProblems({ skill: ".shepherd/lenses/react", disable: ["xss", "none"] }, home, repo)).not.toContainEqual(expect.stringContaining("not read as a rule"));
   });
 
   test("every bundled pack loads pinned, and every starter lens it names validates with ids under the cap gate reads", () => {

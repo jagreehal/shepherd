@@ -1,9 +1,9 @@
 // Pins a finding to the line it names. GitHub takes a review comment on a line inside a diff hunk, so gate checks each
 // anchor against the diff before sending it. The review body lists every issue, anchored or not.
 import path from "node:path";
-import type { Verdict } from "./github.ts";
+import type { OpenFinding, Ruling, Verdict } from "./github.ts";
 import { STANDARDS_FILE, type HouseRule } from "./house-rules.ts";
-import { diffSectionPath } from "./reviewer.ts";
+import { type Combined, diffSectionPath, findingId, type LLMVerdict } from "./reviewer.ts";
 
 /** A finding on a line of the head's side of the diff. */
 export type Anchored = { path: string; line: number; body: string };
@@ -34,30 +34,8 @@ export function commentableLines(section: string): Set<number> {
   return lines;
 }
 
-/** The new-side lines a diff adds, by file on the head: where a push changed the code. */
-export function addedLines(diff: string): Map<string, Set<number>> {
-  return sectionMap(diff, (section) => {
-    const lines = new Set<number>();
-    let next = 0;
-
-    for (const l of section.split("\n")) {
-      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
-
-      if (hunk) next = Number(hunk[1]);
-      else if (l[0] === "+" && !l.startsWith("+++")) lines.add(next++);
-      else if (l[0] === " ") next++;
-    }
-
-    return lines;
-  });
-}
-
 /** Each file's commentable lines, by its path on the head: a section's `+++` line when it has one, for a rename's new name. */
 function commentableMap(diff: string): Map<string, Set<number>> {
-  return sectionMap(diff, commentableLines);
-}
-
-function sectionMap(diff: string, lines: (section: string) => Set<number>): Map<string, Set<number>> {
   const sections = diff.split(/^(?=diff --git )/m).filter((s) => s.startsWith("diff --git "));
 
   return new Map(
@@ -66,7 +44,7 @@ function sectionMap(diff: string, lines: (section: string) => Set<number>): Map<
       const meta = firstHunk < 0 ? s : s.slice(0, firstHunk);
       const head = /^\+\+\+ b\/(.+)$/m.exec(meta)?.[1]?.replace(/\t$/, "") ?? diffSectionPath(s);
 
-      return head ? [[head, lines(s)] as const] : [];
+      return head ? [[head, commentableLines(s)] as const] : [];
     }),
   );
 }
@@ -76,6 +54,19 @@ export function issueAnchor(issue: string): { path: string; line: number } | nul
   const m = /^[\s*_`"']*(?:\.\/)?([^\s:*`"']+):(\d+)/.exec(issue);
 
   return m ? { path: m[1]!, line: Number(m[2]) } : null; // SAFETY: both groups are mandatory in the match
+}
+
+/**
+ * What the reviewers said of each open finding. It is fixed only when every reviewer that ran says so and gives the
+ * evidence: a finding one of them left out, doubted or contradicted itself on stays open.
+ */
+export function threadRulings(findings: OpenFinding[], verdicts: Pick<LLMVerdict, "threads">[]): Ruling[] {
+  return findings.map((f, i) => {
+    const said = verdicts.map((v) => v.threads.filter((t) => t.id === findingId(i)));
+    const fixed = said.length > 0 && said.every((s) => s.length > 0 && s.every((t) => t.status === "fixed" && t.evidence.trim()));
+
+    return { id: f.id, fixed, at: fixed ? null : (said.flat().flatMap((t) => (t.status === "fixed" ? [] : (issueAnchor(t.evidence) ?? [])))[0] ?? null) };
+  });
 }
 
 /** The issues that open with a line inside the diff, ready to post. The rest stay in the review body alone. */
@@ -95,26 +86,51 @@ const LOCATION = /^[\s*_`"']*(?:\.\/)?[^\s:*`"']+:\d+(?:-\d+)?[*_`"']*\s*[-:â€”â
 /** A REVIEW.md breach as the reviewer reports it: the rule's source path, and the finding that posts. */
 export type Standard = { source: string; finding: string };
 
+/** The files holding the rules of each STANDARDS_FILE the review applied at or above `file`; the root one's alone without a file. */
+const reviewFilesAt = (rules: HouseRule[], file: string | undefined) =>
+  rules.flatMap((r) => {
+    const dir = path.posix.dirname(r.file);
+    const governs = !r.linked && path.posix.basename(r.file) === STANDARDS_FILE && (dir === "." || file?.startsWith(`${dir}/`));
+
+    return governs ? [r.file, ...(r.includes ?? [])] : [];
+  });
+
 /**
  * Only a breach whose finding opens with a changed file's `file:line`, and whose source is a STANDARDS_FILE the review
  * applied in a directory above that file, or a file the root one includes, stays in standards, the list that posts as
  * line comments. Any other becomes a note.
  */
 export function reviewFileStandards<T extends { notes: string[]; standards: Standard[] }>(llm: T, rules: HouseRule[]): T {
-  const scoped = rules.filter((r) => !r.linked && path.posix.basename(r.file) === STANDARDS_FILE);
-
   const posts = ({ source, finding }: Standard) => {
     const at = issueAnchor(finding);
-    const cited = path.posix.normalize(source.trim());
 
-    return !!at && scoped.some((r) => {
-      const dir = path.posix.dirname(r.file);
-
-      return (dir === "." || at.path.startsWith(`${dir}/`)) && [r.file, ...(r.includes ?? [])].includes(cited);
-    });
+    return !!at && reviewFilesAt(rules, at.path).includes(path.posix.normalize(source.trim()));
   };
 
   return { ...llm, standards: llm.standards.filter(posts), notes: [...llm.notes, ...llm.standards.filter((s) => !posts(s)).map((s) => s.finding)] };
+}
+
+/**
+ * A finding stays waived only when its source is a STANDARDS_FILE that governs its file, or a file the root one includes
+ * that is no skill. Any other blocks after all: it becomes an issue, and an approval that set it aside goes to a person.
+ */
+export function checkWaived(outcome: Combined, rules: HouseRule[]): Combined {
+  const { llm } = outcome;
+
+  const holds = ({ source, finding }: Standard) => {
+    const cited = path.posix.normalize(source.trim());
+
+    return path.posix.basename(cited) !== "SKILL.md" && reviewFilesAt(rules, issueAnchor(finding)?.path).includes(cited);
+  };
+
+  const refused = llm.waived.filter((w) => !holds(w));
+
+  if (!refused.length) return outcome;
+  const checked = { ...llm, waived: llm.waived.filter(holds), issues: [...llm.issues, ...refused.map((w) => w.finding)] };
+
+  if (outcome.verdict !== "APPROVE") return { ...outcome, llm: checked };
+
+  return { verdict: "ESCALATE", llm: { ...checked, reasoning: `The reviewer approved by setting aside a finding that no ${STANDARDS_FILE} rule here covers. ${llm.reasoning}`, next_steps: llm.next_steps || "Fix the issues below, or a person approves." } };
 }
 
 /**
