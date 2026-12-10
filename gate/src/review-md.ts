@@ -52,18 +52,22 @@ const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}|\t|$)/;
  * Which lines are literal, not Markdown prose: inside a fenced or indented code block, an HTML comment, or a pre, script,
  * style or textarea block, as CommonMark reads them. A fence closes on a bare run of its own character at least as long
  * as the one that opened it, so `~~~still-in-code` stays inside, or when the blockquote or list item it opened in ends.
- * A fence opened after a list marker (`- ~~~`) belongs to that item.
+ * A fence opened after a list marker (`- ~~~`) belongs to that item. A tag or comment opens a block at the start of a
+ * line, alone or after other tags; a comment that starts mid-sentence runs on when it closes before the next blank line.
  */
 export function literalLines(text: string): boolean[] {
   let fence: { char: string; length: number; depth: number; indent: number } | null = null;
   let closer: string | null = null;
+  // No paragraph is open, so an indented line starts code.
   let afterBlank = true;
   let inIndented = false;
+  // The paragraph was read to its end and closes no comment.
+  let unclosed = false;
   let depth = 0;
   // The column a list item's content starts at, inside the current blockquotes; 0 outside a list.
   let listIndent = 0;
 
-  return text.split("\n").map((raw) => {
+  return text.split(/\r?\n/).map((raw, i, all) => {
     const quoted = unquote(raw);
     const blank = !quoted.rest.trim();
 
@@ -103,6 +107,7 @@ export function literalLines(text: string): boolean[] {
 
     if (blank) {
       afterBlank = true;
+      unclosed = false;
 
       return inIndented;
     }
@@ -126,20 +131,35 @@ export function literalLines(text: string): boolean[] {
     // A backtick fence's info string holds no backtick; otherwise the run is inline code.
     if (open && !(open[1]![0] === "`" && open[2]!.includes("`"))) {
       fence = { char: open[1]![0]!, length: open[1]!.length, depth, indent: listIndent };
+      afterBlank = true;
 
       return true;
     }
 
-    const block = /<!--|<(pre|script|style|textarea)(?=[\s>]|$)/i.exec(line);
+    const block = /^ {0,3}(?:<summary>[^<]*<\/summary>|<\/?(?!summary\b)[a-z][^<>]*>|\s)*(?:<!--|<(pre|script|style|textarea)(?=[\s>]|$))/i.exec(line);
 
-    if (!block) return false;
+    if (!block) {
+      if (unclosed || !line.replace(/(`+).*?\1|<!--.*?-->/g, "").includes("<!--")) return false;
+
+      // The next line that closes the comment or ends the paragraph, whichever comes first.
+      const next = all.slice(i + 1).find((l) => l.includes("-->") || !unquote(l).rest.trim());
+
+      unclosed = !next?.includes("-->");
+
+      if (unclosed) return false;
+
+      closer = "-->";
+
+      return true;
+    }
 
     const end = block[1] ? `</${block[1].toLowerCase()}>` : "-->";
 
     // Closed on the same line, it is inline HTML in a prose line; the link counter strips it.
-    if (line.toLowerCase().slice(block.index + block[0].length).includes(end)) return false;
+    if (line.toLowerCase().slice(block[0].length).includes(end)) return false;
 
     closer = end;
+    afterBlank = true;
 
     return true;
   });
@@ -147,18 +167,19 @@ export function literalLines(text: string): boolean[] {
 
 /**
  * Markdown links that count toward the limit: in prose (`literalLines`), outside inline code and comments, and not to
- * http, https or mailto addresses, nor to `#` anchors.
+ * http, https or mailto addresses, nor to `#` anchors. Code and comments pair up within one paragraph, list item or
+ * heading, as Markdown pairs them.
  */
 export function countedLinks(text: string): number {
   const literal = literalLines(text);
 
   const prose = text
-    .split("\n")
-    .filter((_, i) => !literal[i])
+    .split(/\r?\n/)
+    .map((line, i) => (literal[i] || !unquote(line).rest.trim() ? "" : line))
     .join("\n")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(pre|script|style|textarea)(?=[\s>])[\s\S]*?<\/\1>/gi, "")
-    .replace(/(`+)[\s\S]*?\1/g, "");
+    .split(/\n{2,}|\n(?=[ \t>]*(?:[-+*]|\d{1,9}[.)]|#{1,6})[ \t])/)
+    .map((block) => block.replace(/(`+)[\s\S]*?\1|<!--[\s\S]*?-->|<(pre|script|style|textarea)(?=[\s>])[\s\S]*?<\/\2>/gi, ""))
+    .join("\n\n");
 
   return [...prose.matchAll(/\]\(\s*([^)\s]*)/g)].filter(([, target]) => !/^(?:https?:|mailto:|#)/i.test(target!)).length;
 }
@@ -166,6 +187,7 @@ export function countedLinks(text: string): number {
 /** A skill's body as a review gets it: no frontmatter, and a line that would inject a command's output says it did not run. */
 export function skillBody(text: string): string {
   return text
+    .replace(/\r\n/g, "\n")
     .replace(/^---\n[\s\S]*?\n---\n?/, "")
     .split("\n")
     .map((line) => (line.includes("!`") ? "[a command here is not run in review]" : line))

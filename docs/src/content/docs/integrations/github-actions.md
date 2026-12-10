@@ -165,7 +165,7 @@ Shepherd reads `REVIEW.md` the way [Claude Code Review](https://code.claude.com/
 
 - **Includes**: a line in the root `REVIEW.md` holding only `@review-security.md` puts that file, saved beside `REVIEW.md`, in place of the line. `@.claude/skills/<folder>/SKILL.md` or `@.agents/skills/<folder>/SKILL.md` puts in a skill's body, without its frontmatter. A line that would inject a command's output (`` !`cmd` ``) says Shepherd didn't run it.
 - **One level, from the root**: includes go one level deep and only from the root file.
-- **Lines that stay as text**: an `@` line in a fenced or indented code block, an HTML comment, or a `<pre>`, `<script>`, `<style>` or `<textarea>` block stays as text. So does a line with a space or a subdirectory path, or one naming no file. A fence closes only on a bare run of its own character at least as long as the opening one.
+- **Lines that stay as text**: an `@` line in a fenced or indented code block, an HTML comment, or a `<pre>`, `<script>`, `<style>` or `<textarea>` block stays as text. So does a line with a space or a subdirectory path, or one naming no file. A tag opens a block at the start of a line, so you can name `<pre>` in a sentence. A fence closes only on a bare run of its own character at least as long as the opening one.
 - **Counts**: at most eight included files and eight skill lines. A repeated line counts again.
 - **Skill files**: at most 30,000 bytes each, committed as a regular file, not a symlink.
 - **Size**: `REVIEW.md` and its includes stay under 150,000 bytes together. Shepherd skips an include that would reach the limit whole, and skips a root `REVIEW.md` that reaches it alone entirely. Subdirectory `REVIEW.md` files share their own 150,000 bytes.

@@ -143,6 +143,75 @@ describe("a round reads the shapes models write", () => {
     expect(evidenceOf("Test uses a regex that only checks the prefix")).toContain("_Graded MEDIUM, not HIGH");
   });
 
+  test.each([
+    ["Input: foo(result=1), Expected: 2, Actual: 3", "foo(result=1)", "2", "3"],
+    ["Input: f(a, g(1), result=1), Expected: 2, Actual: 3", "f(a, g(1), result=1)", "2", "3"],
+    ["Input: {\n  result: 1\n}\nExpected: 2\nActual: 3", "{   result: 1 }", "2", "3"],
+    ["Input: want=3 | Expected: 4 | Actual: 5", "want=3", "4", "5"],
+    ["Input: a=1, result=2, Expected: 3, Actual: 4", "a=1, result=2", "3", "4"],
+    ["Input: x, Expected: the result: 4, Actual: 5", "x", "the result: 4", "5"],
+    ["Input: x. Expected: the result: 4. Actual: 5", "x.", "the result: 4.", "5"],
+    ["Input: x, Expected: the actual: 4, Got: 5", "x", "the actual: 4", "5"],
+    ["(Input: x, Expected: 4, Actual: 5)", "x", "4", "5"],
+    ["Input: x (Expected: y) (Actual: z)", "x", "y", "z"],
+    ["Input: x (**Expected:** y). [Actual: z], so it fails", "x", "y", "z"],
+    ["(Input: 5),\n(Expected: 6),\n(Actual: 7)", "5", "6", "7"],
+    ["Input: g(1) (Expected: f(result=2), Actual: (3))", "g(1)", "f(result=2)", "(3)"],
+    ["Input: f(result=1 | 2) | Expected: 2 | Actual: 3", "f(result=1 \\| 2)", "2", "3"],
+    ["Input: foo (result: 1) | Expected: 2 | Actual: 3", "foo (result: 1)", "2", "3"],
+    ["Input: x (Expected=y) (Actual=z)", "x", "y", "z"],
+    ["Input: foo (result: 1) | Expected: 2 | Got: 3", "foo (result: 1)", "2", "3"],
+    ["Input: foo (want=1). Should be: 2. Got: 3", "foo (want=1).", "2.", "3"],
+    ["Input: foo (result: 1) Expected: 2 Got: 3", "foo (result: 1)", "2", "3"],
+    ["Input: foo (actual: 1) | Expected: 2 | Got: 3", "foo (actual: 1)", "2", "3"],
+    ["Input: foo (actual: 1) Expected: 2 Got: 3", "foo (actual: 1)", "2", "3"],
+    ["input: foo (expected: 1) want: 2 got: 3", "foo (expected: 1)", "2", "3"],
+    ["Input: x Expected: the result: 4 **Got:** 5", "x", "the result: 4", "5"],
+    ["Input: x, Expected: the result: 4 (Actual: 5)", "x", "the result: 4", "5"],
+    ["(Given: x Want: 4 Got: 5)", "x", "4", "5"],
+    ["Input: want=3 Want: 4 Got: 5", "want=3", "4", "5"],
+    ["**Input:** want=3 (Expected: 4) (Actual: 5)", "want=3", "4", "5"],
+    ['Input: "result: 5" (Expected: 4) (Actual: 5)', '"result: 5"', "4", "5"],
+    ["Input: foo (actual: 1) (Expected: 2) (Actual: foo(actual=3))", "foo (actual: 1)", "2", "foo(actual=3)"],
+    ["Input: x (Expected: y) (Actual: f (actual=3))", "x", "y", "f (actual=3)"],
+    ["Input: x (Actual: 3) (Expected: f (actual=4))", "x", "f (actual=4)", "3"],
+    ["Input: x (Expected: f (actual=4)) (Actual: 3)", "x", "f (actual=4)", "3"],
+    ["(Input: x (Expected: 4) (Actual: 5))", "x", "4", "5"],
+    ["Given this input: 5, expected: 0, actual: 1", "5", "0", "1"],
+    ["Got: 3 for input: 5, want: 4", "5", "4", "3"],
+    ["Input: f(1) (want: 2, got: 3)", "f(1)", "2", "3"],
+    ["Input: x | Expected: the actual: 4 (Actual: 5)", "x", "the actual: 4", "5"],
+    ["Input: actual=3 Expected: 4 Got: 5", "actual=3", "4", "5"],
+    ["(Input: x, Expected: 4, Actual: 5) Result: fails", "x", "4", "5"],
+    ["Input: {a: 1, Actual: 2} | Expected: 3 | Actual: 4", "{a: 1, Actual: 2}", "3", "4"],
+    ["{input: 1, expected: 2, actual: 3}", "1", "2", "3"],
+    ["Example: (Input: x, Expected: 4, Actual: 5)", "x", "4", "5"],
+    ["Input: [0, 5) | Expected: (0, 5] | Actual: 4", "[0, 5)", "(0, 5]", "4"],
+    ["Input: x Expected: 4 Actual: 5", "x", "4", "5"],
+    ["Input: x | Expected result: 4 | **Actual result:** 5", "x", "4", "5"],
+    ["Input: 5,\nExpected: 6,\nActual: 7", "5", "6", "7"],
+    ["* Input: x\n* Expected: -1\n* Actual: z", "x", "-1", "z"],
+    ["1. Input: x\r\n2. **Expected:** y\r\n3. Actual: z", "x", "y", "z"],
+  ])("a worked example's values keep label words and lose list markers: %j", (evidence, input, expected, actual) => {
+    expect(evidenceOf(evidence)).toContain(`**Input:** ${input} · **Expected:** ${expected} · **Actual:** ${actual}\n`);
+  });
+
+  test.each(["foo(result=1)", "f(result=1 | 2)", "f([a | b], {result: 1 | 2})", "f(result: 1)", "{result: 1 | 2}", "{\n  result: 1 | 2\n}", "f(a, (result: 1))", "foo (result: 1)", "foo (result=1)", "foo (Got: 1)", "{a: 1, Actual: 2}", "[a, Actual: 2]", "{input: 1, expected: 2, actual: 3}", "foo {Actual: 2}", "foo {input: 1, expected: 2, actual: 3}"])("a label word inside the value %j does not stand in for a missing part", (input) => {
+    expect(evidenceOf(`Input: ${input} | Expected: 2`)).toContain("_Graded MEDIUM, not HIGH");
+  });
+
+  test.each([
+    ["Uses e.g. `foo`, not `bar`. Swap them.", "Uses e.g. `foo`, not `bar`."],
+    ["Foo bar\r\nSecond line", "Foo bar"],
+    [`${"x".repeat(98)}😀😀 tail`, `${"x".repeat(98)}…`],
+  ])("a title taken from the body is its whole first sentence: %j", (body, title) => {
+    expect(checkedRound({ ...base, findings: [{ file: "a.ts", line: 1, severity: "LOW", lens: "correctness", body }] }).findings[0]!.title).toBe(title);
+  });
+
+  test("a label word inside the expected value does not stand in for a missing result", () => {
+    expect(evidenceOf("Input: x | Expected: the result: 4")).toContain("_Graded MEDIUM, not HIGH");
+  });
+
   test("a range written as line and line_end reads as start-end, and a finding without a title takes its first sentence", () => {
     const md = renderSummary({ ...base, findings: [{ file: "a.ts", line: 8, line_end: 10, severity: "LOW", lens: "correctness", body: "firstName crashes on one word. Guard the index." }] }, BRANDING.emoji, null);
 
@@ -342,6 +411,17 @@ describe("swarm review: titled findings, inline comments and walkthrough", () =>
     expect(anchorSuggestion(fixed, 2, 2, "const b = xs[0];")).toEqual({ start: 2, end: 2 });
     // Named line not alike, two alike windows near it: ambiguous, dropped.
     expect(anchorSuggestion(["  x();", "a = f(1);", "", "a = f(2);"], 1, 1, "a = f(3);")).toBeNull();
+
+    // The line named already reads as suggested: it stays there, not on the similar line near it.
+    expect(anchorSuggestion(["  return a + 1;", "}", "  return a + 2;"], 1, 1, "return a + 1;")).toEqual({ start: 1, end: 1 });
+
+    const placed = (source: string, line: string, suggestion: string) => checkedRound({ ...RICH, findings: [{ ...BUG, line, suggestion }] }, undefined, () => source).findings[0]!;
+
+    expect(placed("  return a + 1;\r\n}\r\n  return a + 2;\r\n", "1", "return a + 1;")).toMatchObject({ line: 1, suggestion: undefined });
+    expect(placed("  return a + 1;\n", "1", "return a + 1;\n").suggestion).toBeUndefined();
+    expect(placed("  return {\n    a: 1,\n  };\n", "1-3", "return {\n    a: 1,\n  };").suggestion).toBeUndefined();
+    // A change of nesting alone is a change.
+    expect(placed("for x in xs:\n    n += 1\n    return n\n", "2-3", "    n += 1\nreturn n")).toMatchObject({ line: "2-3", suggestion: "        n += 1\n    return n" });
 
     const unrelated = renderReview({ ...RICH, findings: [{ ...BUG, suggestion: "const nothing = 1;" }] }, BRANDING.emoji, HEADER, read).comments[0]!;
 

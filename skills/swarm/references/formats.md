@@ -85,8 +85,8 @@ change has a flow a reader would otherwise reconstruct (a request path, a state
 machine, data moving between modules); leave it empty for a helper function.
 The new fields are optional: a round without them renders as before. A field
 written as `null` reads as absent and takes its default. Write `evidence` as
-the object above; text that labels its input, expected and actual result is
-read too. A finding without a `title` takes its body's first sentence, and
+the object above; text that labels its parts is read too, as
+`Input: … | Expected: … | Actual: …`. A finding without a `title` takes its body's first sentence, and
 `line` with `line_end` reads as `"line-line_end"`. `side` is `RIGHT` unless the
 finding is on a line the diff removes: `LEFT`, with `line` its old number. A
 `LEFT` finding posts inline only when `shepherd inline` is given `--diff`.

@@ -27,33 +27,126 @@ const EvidenceParts = z.object({ input: z.string().min(1), expected: z.string().
 
 /** The body's first sentence or line, up to 100 characters. */
 function firstSentence(body: string): string {
-  const sentence = body.trim().split(/(?<=[.!?])\s|\n/)[0] ?? "";
+  const sentence = body.trim().split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf)\.)\s|\r?\n/i)[0] ?? "";
 
-  return sentence.length > 100 ? `${sentence.slice(0, 99).trimEnd()}…` : sentence;
+  // The cut can land inside an emoji, so its stray first half goes too.
+  return sentence.length > 100 ? `${sentence.slice(0, 99).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : sentence;
 }
 
-// A label with any bold around it (`**Input:**`, `**Input**:`, `__Input:__`), so emphasis is read off the label alone.
-const label = (words: string) => new RegExp(String.raw`(?:\*\*|__)?(?<![a-z0-9])(?:${words})(?:\*\*|__)?\s*[:=](?:\*\*|__)?`, "i");
+// Where a part starts: the text, a line, a sentence or a list item, or after a separator.
+const PART_START = String.raw`(?<=(?:^|[\n,;|·→]|[-=]>|\s-|[.!?]\s)\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?)`;
+
+// A label with any bold around it (`**Input:**`, `**Input**:`, `__Input:__`), so emphasis is read off the label alone, and
+// the noun it may carry (`Actual result:`).
+const label = (words: string, start = "") => new RegExp(String.raw`${start}(?:\*\*|__)?(?<![a-z0-9])(?:${words})(?: +(?:result|value|output))?(?:\*\*|__)?\s*[:=](?:\*\*|__)?`, "i");
+
+// After an article or straight after a plain label, the word is the value's own (`the result: 4`, `Input: want=3`).
+const NOT_IN_VALUE = String.raw`(?<!\b(?:the|an?|its|this|that)\s+|\b(?:input|expected|actual)(?: +(?:result|value|output))?(?:\*\*|__)?\s*[:=](?:\*\*|__)?\s*)`;
+
+// Best first: a value can hold a label's word, so one that starts a part wins, then the plain name, then a synonym.
+const labels = (name: string, synonyms: string) => [label(name, PART_START), label(synonyms, PART_START), label(name, NOT_IN_VALUE), label(synonyms, NOT_IN_VALUE)];
 
 // The labels a worked example uses for its three parts, with the synonyms models reach for.
 const EVIDENCE_LABELS = {
-  input: label("input|given|for input|when called with"),
-  expected: label("expected|expect|should (?:be|return)|wanted|want"),
-  actual: label("actual|got|returns|result|observed"),
+  // An input reads with its article too: `Given this input: 5`.
+  input: [...labels("(?:for )?input", "given|when called with"), label("(?:for )?(?:(?:the|an?|this) )?input")],
+  expected: labels("expected", "expect|should (?:be|return)|wanted|want"),
+  actual: labels("actual", "got|returns|result|observed"),
 };
+
+/** A bracketed group, and the open bracket it sits in: -1 outside any. */
+type Group = { open: number; close: number; within: number };
+
+const CLOSES = new Map([[")", "("], ["]", "["], ["}", "{"]]);
+
+// A group that opens with a plain label holds a part (`x (Expected: y)`). A synonym there reads as the value's own word
+// (`foo (result: 1)`), and a call's arguments, an object or a group that is itself a value holds no part.
+const PART_OPEN = String.raw`(?<![\w$]|[:=]\s*)[([]`;
+
+const PART_GROUP = new RegExp(String.raw`${PART_OPEN}\s*(?:\*\*|__)?(input|expected|actual)(?: +(?:result|value|output))?(?:\*\*|__)?\s*[:=]`, "iy");
+
+const FREE_GROUP = new RegExp(PART_OPEN, "y");
+
+/** Every bracketed group, outer before inner, matched by nesting; a bracket with no partner is text. */
+function matchedGroups(text: string): Group[] {
+  const groups: Group[] = [];
+  const open: number[] = [];
+
+  for (const [at, char] of [...text.matchAll(/[()[\]{}]/g)].map((m) => [m.index, m[0]] as const)) {
+    if (!CLOSES.has(char)) open.push(at);
+    else if (open.length && text[open.at(-1)!] === CLOSES.get(char)) groups.push({ open: open.pop()!, close: at, within: open.at(-1) ?? -1 });
+  }
+
+  return groups.sort((a, b) => a.open - b.open);
+}
+
+/**
+ * The text with each value's brackets masked to their own length, so `f(result=1 | 2)` names no label, and the groups
+ * that hold parts, their brackets read as separators. A group with all three parts is the example itself, unless a label
+ * comes before it: then it is that label's value. Of two groups side by side with the same label, the later holds the
+ * part, and a group inside a part is its value. `outer` masks every group but the example itself.
+ */
+function readBrackets(text: string) {
+  const names = (t: string) => Object.values(EVIDENCE_LABELS).filter((patterns) => patterns.some((p) => p.test(t))).length;
+  const parts: Group[] = [];
+  const mask = (t: string, g: Group) => t.slice(0, g.open) + "#".repeat(g.close + 1 - g.open) + t.slice(g.close + 1);
+  const separate = (t: string, g: Group) => `${t.slice(0, g.open)}|${t.slice(g.open + 1, g.close)}|${t.slice(g.close + 1)}`;
+  let bare = text;
+  let outer = text;
+  let maskedTo = -1;
+  let partTo = -1;
+  const groups = matchedGroups(text);
+
+  // The label a group opens with, or `several` for one that names two parts (`(want: 2, got: 3)`).
+  const partLabel = (g: Group) => {
+    PART_GROUP.lastIndex = g.open;
+    FREE_GROUP.lastIndex = g.open;
+
+    return PART_GROUP.exec(text)?.[1]!.toLowerCase() ?? (FREE_GROUP.test(text) && names(text.slice(g.open, g.close + 1)) > 1 ? "several" : undefined);
+  };
+
+  // The last group to open with each label, among those in the same brackets.
+  const last = new Map(groups.map((g) => [`${g.within} ${partLabel(g)}`, g]));
+
+  for (const group of groups) {
+    if (group.open < maskedTo) continue;
+
+    const example = names(text.slice(group.open, group.close + 1)) === 3 && !names(text.slice(0, group.open));
+
+    outer = example ? separate(outer, group) : mask(outer, group);
+    const named = partLabel(group);
+    const part = named && group.open > partTo && last.get(`${group.within} ${named}`) === group;
+
+    if (example || part) {
+      parts.push(group);
+      bare = separate(bare, group);
+
+      if (!example) partTo = group.close;
+    } else {
+      bare = mask(bare, group);
+      maskedTo = group.close;
+    }
+  }
+
+  return { bare, outer, parts };
+}
 
 /**
  * A worked example written as text, such as `Input: "Ada Lovelace" | Expected: "Ada" | Actual: "Lovelace"`: each label
  * found in any order and case, bold around a label ignored, and any separator (`,` `;` `|` `·` `→` `->` ` - ` or a line
- * break) between the parts. A label inside a quoted value is part of that value, and each value keeps its own
- * characters, so `-1` and a closing `;` stay. The three parts, or nothing when a label is missing.
+ * break) between the parts. A label inside a quoted or bracketed value is part of that value, and each value keeps its
+ * own characters, so `-1` and a closing `;` stay. A part may sit in brackets of its own (`x (Expected: y)`). The three
+ * parts, or nothing when a label is missing.
  */
 function evidenceFromLine(line: string) {
-  // Blank each quoted value to its own length, so a label inside a quote stays part of the value and positions match.
-  const unquoted = line.replaceAll(/"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\\n])*`|(?<![a-z0-9])'(?:\\.|[^'\\\n])*'/gi, (quoted) => " ".repeat(quoted.length));
+  // Mask each quoted value to its own length, so a label inside a quote stays part of the value and positions match.
+  const unquoted = line.replaceAll(/"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\\n])*`|(?<![a-z0-9])'(?:\\.|[^'\\\n])*'/gi, (quoted) => "#".repeat(quoted.length));
 
-  const found = Object.entries(EVIDENCE_LABELS).flatMap(([part, pattern]) => {
-    const m = pattern.exec(unquoted);
+  const { bare, outer, parts: groups } = readBrackets(unquoted);
+
+  const found = Object.entries(EVIDENCE_LABELS).flatMap(([part, patterns]) => {
+    // A label outside brackets wins: `foo (actual: 1)` can be a value.
+    const m = [outer, bare].flatMap((t) => patterns.map((p) => p.exec(t))).find((hit) => hit !== null);
 
     return m ? [{ part, start: m.index, from: m.index + m[0].length }] : [];
   });
@@ -61,14 +154,32 @@ function evidenceFromLine(line: string) {
   if (found.length < 3) return undefined;
   const ordered = [...found].sort((a, b) => a.start - b.start);
 
-  // One separator comes off a value that runs into the next label on the same line; a line break is separator enough.
+  const holds = (g: Group, at: number) => g.open < at && at < g.close;
+
+  // Each value up to the next label or the bracket that sets the two apart, without the next line's list marker.
+  const raws = ordered.map((p, i) => {
+    const next = ordered[i + 1]?.start;
+    const brackets = groups.flatMap((g) => (holds(g, p.start) ? [g.close] : next !== undefined && holds(g, next) ? [g.open] : []));
+    const raw = line.slice(p.from, Math.min(next ?? line.length, ...brackets));
+
+    return next === undefined ? raw : raw.replace(/\n[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+$/, "\n");
+  });
+
+  const commas = raws.slice(0, -1).every((raw) => raw.trim().endsWith(","));
+
+  // One separator comes off a value that runs into the next label on the same line. A line break is separator enough,
+  // unless a comma ends every part.
   const valueOf = (raw: string, last: boolean) => {
     const value = raw.trim();
 
-    return last || /\n\s*$/.test(raw) ? value : value.replace(/\s*(?:[|,;·→]|[-=]>|(?<=\s)-)$/, "");
+    if (last) return value;
+
+    if (/\n\s*$/.test(raw)) return commas ? value.slice(0, -1).trimEnd() : value;
+
+    return value.replace(/\s*(?:[|,;·→]|[-=]>|(?<=\s)-)$/, "");
   };
 
-  const parts = Object.fromEntries(ordered.map((p, i) => [p.part, valueOf(line.slice(p.from, ordered[i + 1]?.start ?? line.length), i === ordered.length - 1)]));
+  const parts = Object.fromEntries(ordered.map((p, i) => [p.part, valueOf(raws[i]!, i === ordered.length - 1)]));
 
   return parts.input && parts.expected && parts.actual ? { input: parts.input, expected: parts.expected, actual: parts.actual } : undefined;
 }
@@ -362,7 +473,12 @@ function place(f: z.infer<typeof Finding>, read: (path: string) => string | null
 
   f.line = end === undefined ? at.start : `${at.start}-${at.end}`;
   // The baseline is the indentation the replaced lines share, so a block that dedents keeps its shape.
-  f.suggestion = reindent(f.suggestion, sharedIndent(replaced));
+  const placed = reindent(f.suggestion, sharedIndent(replaced));
+  const now = replaced.join("\n").replaceAll("\r", "");
+  const given = f.suggestion.replaceAll("\r", "");
+
+  // One that repeats the lines, as given or as placed, has nothing to commit.
+  f.suggestion = given.trim() === now.trim() || placed.replaceAll("\r", "").trimEnd() === now.trimEnd() ? undefined : placed;
 }
 
 // Files whose lines are prose: a sentence there is the content, not advice.
@@ -686,8 +802,9 @@ const AHEAD = 0.1; // how far a moved suggestion's window must lead the next mos
 
 /**
  * Where a suggestion belongs. GitHub commits a suggestion over the lines the comment covers, so it goes on the lines it
- * rewrites. The lines named stay when they are alike enough. Otherwise it moves to the window of the same size, within
- * five lines, that is alike enough, differs from the suggestion and leads the next most alike; with none, it is dropped.
+ * rewrites. The lines named stay when they are alike enough, or the same. Otherwise it moves to the window of the same
+ * size, within five lines, that is alike enough, differs from the suggestion and leads the next most alike; with none,
+ * it is dropped.
  */
 export function anchorSuggestion(lines: string[], start: number, end: number, suggestion: string, near = NEAR): { start: number; end: number } | null {
   const size = end - start + 1;
@@ -699,7 +816,9 @@ export function anchorSuggestion(lines: string[], start: number, end: number, su
     return flat(text) === flat(suggestion) ? 0 : similarity(text, suggestion);
   };
 
-  if (end <= lines.length && score(start) >= LIKE) return { start, end };
+  const named = flat(lines.slice(start - 1, end).join("\n"));
+
+  if (end <= lines.length && (named === flat(suggestion) || score(start) >= LIKE)) return { start, end };
   const tried: { from: number; score: number }[] = [];
 
   // A whole-file search (near >= the file's length) covers every window, wherever the cited line was.
