@@ -510,7 +510,7 @@ export function withoutComments(text: string): string {
   return out;
 }
 
-// The full SHAs a review covered. Approval retention compares diffs on exactly these.
+// The full SHAs a review covered.
 const REVIEWED_MARKER = /<!-- gate-reviewed:head=([0-9a-f]+);base=([0-9a-f]+) -->/;
 
 export const reviewedMarker = (headSha: string, baseSha: string) => `<!-- gate-reviewed:head=${headSha};base=${baseSha} -->`;
@@ -518,15 +518,6 @@ export const reviewedMarker = (headSha: string, baseSha: string) => `<!-- gate-r
 export const listReviews = (repo: string, prNumber: number, cwd: string) => paginated(ReviewRow, `repos/${repo}/pulls/${prNumber}/reviews`, cwd);
 
 export type ReviewRecord = z.infer<typeof ReviewRow>;
-
-/**
- * Written on a verdict reached while policy asked for CI test evidence and the review did not read it
- * (pending, stale, missing or unreadable). Retention never keeps such an approval: the evidence may have
- * landed since, and a byte-identical diff says nothing about it.
- */
-export const EVIDENCE_UNSEEN_MARKER = "<!-- gate-evidence:unseen -->";
-
-export const evidenceUnseen = (r: ReviewRecord) => r.body.includes(EVIDENCE_UNSEEN_MARKER);
 
 /** The head and base one of our reviews covered, from its marker; null for a review posted before the marker existed. */
 export function reviewedShas(r: ReviewRecord): { head: string; base: string } | null {
@@ -585,17 +576,15 @@ export const isOwnBot = (login: string, body: string) => login.endsWith("[bot]")
  * only a bot account's review carrying both markers counts, since a person can paste the heading. An approval
  * GitHub dismissed reads DISMISSED. A gate posting through a person's token is not recognised here.
  */
-export function latestVerdict(reviews: ReviewRecord[]): { verdict: Verdict | "DISMISSED"; head: string; base: string; evidenceUnseen: boolean } | undefined {
+export function latestVerdict(reviews: ReviewRecord[]): { verdict: Verdict | "DISMISSED"; head: string } | undefined {
   const r = reviews.filter((x) => isOwnBot(x.user.login, x.body) && reviewedShas(x)).at(-1);
   const heading = r && /^## .*?: (APPROVED|REFUSED|ESCALATE|ERROR)\b/.exec(r.body)?.[1];
   const v = VERDICTS.find((x) => x === heading);
 
   if (!r || !v) return undefined;
 
-  const shas = reviewedShas(r);
-
   // An approval GitHub dismissed was a real APPROVE review: one posted as a comment cannot be dismissed.
-  return { verdict: v === "APPROVED" && r.state === "DISMISSED" ? "DISMISSED" : v, head: shas?.head ?? r.commit_id, base: shas?.base ?? "", evidenceUnseen: evidenceUnseen(r) };
+  return { verdict: v === "APPROVED" && r.state === "DISMISSED" ? "DISMISSED" : v, head: reviewedHead(r) };
 }
 
 /** Whether the run that posted `r` started after `iso`: the later-started run owns the newer verdict. */
@@ -950,11 +939,22 @@ export function reconcilePosted(pr: PR, opts: PostOptions): boolean {
 }
 
 /** The `shepherd` commit status: the verdict on a head, which a branch rule can require. */
-export type Check = { state: "success" | "failure" | "pending" | "error"; description: string };
+export type Check = { state: "success" | "failure" | "pending" | "error"; description: string; basis?: string };
 
+/** `basis`, the fingerprint of what an approval rests on, rides on the check's link, where retention reads it. */
 export function setCheck(repo: string, sha: string, check: Check, cwd: string): void {
-  gh(["api", `repos/${repo}/statuses/${sha}`, "-f", "context=shepherd", "-f", `state=${check.state}`, "-f", `description=${check.description.split(/\s+/).join(" ").slice(0, 139)}`], cwd);
+  const link = check.basis ? ["-f", `target_url=${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/commit/${sha}#reviewed=${check.basis}`] : [];
+
+  gh(["api", `repos/${repo}/statuses/${sha}`, "-f", "context=shepherd", "-f", `state=${check.state}`, "-f", `description=${check.description.split(/\s+/).join(" ").slice(0, 139)}`, ...link], cwd);
 }
+
+const StatusRow = z.object({ context: z.string(), description: z.string().nullable(), target_url: z.string().nullable(), creator: Login.nullable() });
+
+export type SignedCheck = z.infer<typeof StatusRow>;
+
+/** The newest `shepherd` check on a head. */
+export const shepherdCheck = (repo: string, sha: string, cwd: string): SignedCheck | undefined =>
+  call(z.array(StatusRow), ["api", `repos/${repo}/commits/${sha}/statuses?per_page=100`], cwd).find((s) => s.context === "shepherd");
 
 const NoteRow = z.object({ id: z.number(), user: Login, body: z.string() });
 

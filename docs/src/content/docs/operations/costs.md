@@ -27,7 +27,7 @@ These cases add no review:
 
 - **Drafts**: Shepherd skips them until you mark the pull request ready.
 - **Pull requests without the trigger label**: with `review.label` set, Shepherd skips them until someone adds the label.
-- **A push that leaves the diff unchanged**: after a clean merge of the base branch that touches none of the pull request's files, Shepherd keeps the standing approval and calls no model. See [When a push keeps the approval](/shepherd/guides/pull-requests/#when-a-push-keeps-the-approval).
+- **A push that leaves the diff unchanged**: after a clean merge of the base branch that touches none of the pull request's files, Shepherd keeps its approval and calls no model. See [When a push keeps the approval](/shepherd/guides/pull-requests/#when-a-push-keeps-the-approval).
 
 To review fewer pushes, set `review.label` and add the label once a pull request is ready for review.
 

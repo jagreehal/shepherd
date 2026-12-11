@@ -57,7 +57,7 @@ describe("the gate's verdict as status reads it", () => {
   const review = (login: string, text: string, state = "COMMENTED") => ({ id: 1, user: { login }, state, body: text, commit_id: "c".repeat(40) });
 
   test("only a bot's review with the gate's markers counts, and a dismissed approval is not an approval", () => {
-    expect(latestVerdict([review("github-actions[bot]", body("APPROVED"), "APPROVED")])).toEqual({ verdict: "APPROVED", head, base: "b".repeat(40), evidenceUnseen: false });
+    expect(latestVerdict([review("github-actions[bot]", body("APPROVED"), "APPROVED")])).toEqual({ verdict: "APPROVED", head });
     expect(latestVerdict([review("sam", body("APPROVED"))])).toBeUndefined(); // a person pasting the heading and markers
     expect(latestVerdict([review("github-actions[bot]", "## ✅ shepherd gate: APPROVED")])).toBeUndefined(); // no markers
     expect(latestVerdict([review("github-actions[bot]", body("APPROVED"), "DISMISSED")])?.verdict).toBe("DISMISSED");

@@ -18,7 +18,7 @@ import { z } from "zod";
 import { notify, notifyOn } from "./notify.ts";
 import { computeFamiliarity, ensureFullHistory, familiarityEvidence, type AuthorFamiliarity } from "./familiarity.ts";
 import { addWorktree } from "./git-safe.ts";
-import { AUTOMATED_HEADER, issueComments, callTimeout, EVIDENCE_UNSEEN_MARKER, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, filesPeopleHold, openFindings, pinnedPacks, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, mergedPRs, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
+import { AUTOMATED_HEADER, issueComments, callTimeout, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, filesPeopleHold, openFindings, pinnedPacks, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, mergedPRs, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
 import {
   addedSecrets,
   DEFAULTS_DIR,
@@ -26,7 +26,6 @@ import {
   detectOwnership,
   inFlightBots,
   inFlightChecks,
-  loadGuidance,
   installWorkflow,
   REVIEW_ENVIRONMENT,
   workflowChoices,
@@ -45,7 +44,6 @@ import {
   resolveSizeOverrides,
   runGates,
   incidentFlags,
-  ruleFlags,
   type Inherited,
   inheritRules,
   resolveTiers,
@@ -60,9 +58,10 @@ import {
   type ScopeBudget,
 } from "./policy.ts";
 import { fixFindings } from "./fix.ts";
+import { readCodeowners, readRules } from "./rules.ts";
 import { replayReport, reverted, type Replayed } from "./replay.ts";
 import { houseRulesPrompt, linkedRuleFlags, promptRules, readHouseRules } from "./house-rules.ts";
-import { tryRetainApproval, type RetentionResult } from "./retention.ts";
+import { fingerprint, tryRetainApproval, type RetentionResult } from "./retention.ts";
 import { incrementalDiff } from "./delta.ts";
 import { costMarker, findingsLine, linkReturned, reportReturned } from "./findings.ts";
 import { checkWaived, lineComments, reviewFileStandards, threadRulings } from "./inline.ts";
@@ -391,8 +390,8 @@ opts.label ||= setting("label") || undefined; // the flag; the policy's label is
 let retention: RetentionResult = { kept: false, reason: "not_posting" };
 
 // Retention is the deliberate exception to dismiss-first. It keeps a standing approval, and skips the
-// review, only when everything a fresh run would check still holds: the trigger label, not a draft, a
-// byte-identical PR diff, every gate against today's trusted policy, and finally a PR that has not
+// review, only when what that approval rested on still holds: the trigger label, not a draft, the same PR
+// diff and rules, every gate against today's trusted policy, and finally a PR that has not
 // moved since. Anything ambiguous or failing falls through to dismiss (fail closed). A `/gate`
 // comment is an explicit request for a fresh review, so it goes straight to dismissal without a
 // fetch. The checks share one budget, well inside the job's timeout, so a hung call ends in the
@@ -408,23 +407,29 @@ if (opts.post) {
 
         if (withdrawn(early)) return { kept: false, reason: "withdrawn" } as const;
 
-        return tryRetainApproval(early, me, repoRoot, () => {
-          fetchRefs(early);
-          const trustedRef = `origin/${early.defaultBranch}`;
+        const trustedRef = `origin/${early.defaultBranch}`;
+        let trusted: Inherited | null = null;
 
-          const trusted = trustedPolicy(trustedRef).policy; // also sets the policy's label, so withdrawn() sees it
+        return tryRetainApproval(early, me, repoRoot, {
+          basis: () => {
+            fetchRefs(early);
 
-          return !withdrawn(early) && gatesFor(early, trusted, trustedRef).gated.gates.every((g) => g.passed);
+            trusted = trustedPolicy(trustedRef); // also sets the policy's label, so withdrawn() sees it
+
+            return fingerprint(early.diff, VERSION, trusted.policy, readRules(repoRoot, trustedRef, trusted, early.files.map((f) => f.filename), pinnedPacks(repoRoot)));
+          },
+          gatesPass: () => !!trusted && !withdrawn(early) && gatesFor(early, trusted.policy, trustedRef).gated.gates.every((g) => g.passed) && !unseenIn(early, trusted.policy).length,
+          signer: opts.settle ? undefined : me, // the settle job reads the check again, and knows who signs it
         });
       });
     }
 
     if (retention.kept) {
-      console.log(`retention: keeping approval #${retention.approval.reviewId}; PR diff unchanged`);
+      console.log(`retention: keeping the approval of ${retention.from.slice(0, 7)}; PR diff unchanged`);
 
       const evidence = {
         ...baseEvidence(retention.pr),
-        retention: { status: "kept" as const, reviewId: retention.approval.reviewId },
+        retention: { status: "kept" as const, from: retention.from },
         verdict: "APPROVED" as const,
         ...finished(),
       };
@@ -432,12 +437,12 @@ if (opts.post) {
       if (opts.json) writeFileSync(opts.json, scrubJson(evidence));
 
       // The approval carries to this head: the diff it reviewed is unchanged.
-      const check = checkFor("APPROVED", "", planThreads(reviewThreads(retention.pr.repo, retention.pr.number, repoRoot), [], [], retention.pr.headSha, me).open);
+      const check = { ...checkFor("APPROVED", "", planThreads(reviewThreads(retention.pr.repo, retention.pr.number, repoRoot), [], [], retention.pr.headSha, me).open), basis: retention.basis };
 
-      if (opts.settle) writeFileSync(opts.settle, JSON.stringify({ head: retention.pr.headSha, retire: [], check, verdict: "APPROVED" }));
+      if (opts.settle) writeFileSync(opts.settle, JSON.stringify({ head: retention.pr.headSha, retire: [], check, verdict: "KEPT", from: retention.from }));
       else setCheck(retention.pr.repo, retention.pr.headSha, check, repoRoot);
 
-      if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### gate: APPROVED on #${retention.pr.number}, kept\n\nApproval #${retention.approval.reviewId} kept: the PR diff is unchanged.\n`);
+      if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### gate: APPROVED on #${retention.pr.number}, kept\n\nThe approval of ${retention.from.slice(0, 7)} stands: the PR diff is unchanged.\n`);
       await beginReviewSpan(STARTED); // retention kept only after trustedPolicy loaded the policy's settings
       await endReviewSpan(reviewAttributes(retention.pr, "APPROVED", { "gate.retention": "kept" }), false);
       process.exit(0);
@@ -550,7 +555,7 @@ if (inFlight().length) console.log(`reviewing without ${inFlight().join(", ")}: 
 
 const exploreRoot = checkoutAtHead(pr.headSha);
 
-const codeowners = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"].map((f) => readTrusted(repoRoot, f, trustedRef)).find((t) => t !== null) ?? null;
+const codeowners = readCodeowners(repoRoot, trustedRef);
 
 const ownership = codeowners !== null ? detectOwnership(parseCodeowners(codeowners), pr.files.map((f) => f.filename), pr.author) : undefined;
 
@@ -582,15 +587,15 @@ const gateVerdict = gated.gates.every((g) => g.passed) ? "PASSED" : "DENIED";
 
 const flags = titleFlags(policy, pr.title, gated.denied);
 
-const rules = ruleFlags(policy, pr.files.map((f) => f.filename), (rel) => readTrusted(repoRoot, rel, trustedRef), pinnedPacks(repoRoot));
+// Read once from the default branch. The house rules are those for the directories this PR touches: the reviewer's
+// prompt, the files the full review lists as applied, and the flag on an edit to a file they link to.
+const rules = readRules(repoRoot, trustedRef, { policy, unread: inheritedUnread }, pr.files.map((f) => f.filename), pinnedPacks(repoRoot));
 
-// The house rules for the directories this PR touches, read once from the default branch: the reviewer's prompt, the
-// files the full review lists as applied, and the flag on an edit to a file they link to.
-const { rules: houseRules, skipped: houseRulesSkipped, unread: houseRulesUnread } = readHouseRules(repoRoot, trustedRef, pr.files.map((f) => f.filename));
+const { rules: houseRules, skipped: houseRulesSkipped, unread: houseRulesUnread } = rules.house;
 
-for (const m of [...inherited, ...rules.missing, ...houseRulesUnread]) console.error(`team rules not applied: ${m}`);
+for (const m of [...inherited, ...rules.packs.missing, ...houseRulesUnread]) console.error(`team rules not applied: ${m}`);
 
-const scrutiny = [...scrutinyFlags(policy, pr.files.map((f) => f.filename)), ...suppressionFlags(pr.diff), ...testMarkerFlags(pr.diff), ...incidentFlags(pr.issues ?? []), ...rules.flags, ...linkedRuleFlags(houseRules, pr.files.map((f) => f.filename))];
+const scrutiny = [...scrutinyFlags(policy, pr.files.map((f) => f.filename)), ...suppressionFlags(pr.diff), ...testMarkerFlags(pr.diff), ...incidentFlags(pr.issues ?? []), ...rules.packs.flags, ...linkedRuleFlags(houseRules, pr.files.map((f) => f.filename))];
 
 // Jev risk signals: advisory, before the reviewer, skipped without TYPESAFE_API_KEY and on a dry run (which
 // promises gates only, nothing sent out). A failure here loses a signal, not the review, so it is logged and
@@ -753,7 +758,7 @@ if (opts["dry-run"]) {
   // the model's advice never reaches an approval.
   if (/^(true|1)$/i.test(setting("advise_on_deny")) && advisable(failed)) {
     try {
-      advisory = await inReviewSpan(() => review(backends[0]!, input, loadGuidance(repoRoot, trustedRef, houseRules), exploreRoot, opts.verbose));
+      advisory = await inReviewSpan(() => review(backends[0]!, input, rules.guidance, exploreRoot, opts.verbose));
       body = withAdvice(body, advisory);
     } catch (e) {
       unfinished = true;
@@ -763,7 +768,7 @@ if (opts["dry-run"]) {
 } else {
   const [primary, second] = backends;
 
-  const guidance = loadGuidance(repoRoot, trustedRef, houseRules);
+  const { guidance } = rules;
 
   try {
     llm = await inReviewSpan(() => review(primary!, input, guidance, exploreRoot, opts.verbose));
@@ -801,7 +806,7 @@ if (opts["dry-run"]) {
 // Only a model's refusal counts toward the cap.
 if (llm) ({ verdict, body } = converged({ verdict, body }, rounds));
 
-({ verdict, body } = heldForRules({ verdict, body }, [...inheritedUnread, ...rules.unread, ...houseRulesUnread]));
+({ verdict, body } = heldForRules({ verdict, body }, rules.unread));
 
 const measurements = reviewMeasurements([llm, opinion, advisory].flatMap((r) => r ? [r.run] : []), verdict === "ERROR" || unfinished);
 
@@ -816,7 +821,7 @@ if (verdict === "APPROVED" && weakened > 0) {
 }
 
 // Shepherd never approves code it wrote: a person reads a `/fix` commit first, and a later push keeps their word for it.
-const unseen = verdict === "APPROVED" ? unseenFixes(pr, policy.author_can_accept ?? false, (who) => TRUSTED_ASSOCIATIONS.has(effectiveAssociation("NONE", () => permissionOf(pr.repo, who, repoRoot)))) : [];
+const unseen = verdict === "APPROVED" ? unseenIn(pr, policy) : [];
 
 if (unseen.length) {
   verdict = "ESCALATE";
@@ -905,7 +910,9 @@ if (opts.post) {
   const { retire } = plan;
 
   tally = findingsLine(threads, plan, me);
-  const check = checkFor(verdict, body, plan.open, policy.author_can_accept);
+  // What a later push can be matched against. A stacked review read only the delta over its parent, so it has none.
+  const basis = verdict === "APPROVED" && !pr.stack ? (fingerprint(pr.diff, VERSION, policy, rules) ?? undefined) : undefined;
+  const check = { ...checkFor(verdict, body, plan.open, policy.author_can_accept), basis };
   const posted = postVerdict(pr, verdict, fitBody(pr, verdict, body, llm, opinion, gated.gates), post, plan.post);
   // Terminal sweep: an older run's approval can land after this run's startup sweep. Dismiss every
   // approval of ours that is off the live head, or on it but from a run that started before this
@@ -935,7 +942,7 @@ if (opts.post) {
         }
       }).length;
 
-      setCheck(pr.repo, pr.headSha, kept && verdict === "APPROVED" ? checkFor(verdict, body, plan.open + kept) : check, repoRoot);
+      setCheck(pr.repo, pr.headSha, kept && verdict === "APPROVED" ? { ...checkFor(verdict, body, plan.open + kept), basis } : check, repoRoot);
     }
 
     const url = `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${pr.repo}/pull/${pr.number}`;
@@ -1106,17 +1113,15 @@ function fitBody(pr: PR, verdict: Verdict, reasoning: string, llm: Reviewed | nu
   return firstThatFits(MAX_REVIEW_BODY, [
     () => renderBody(pr, verdict, reasoning, llm, opinion, gates, "quick"),
     () => withoutFixPrompt(renderBody(pr, verdict, reasoning.slice(0, 4000), llm && shortened(llm, 30_000), opinion, gates, "quick")),
-    () => [branded.heading(verdict), "", inert(withoutComments(reasoning.slice(0, 2000))), "", "This review ran past GitHub's length limit. The run's evidence holds it whole.", ...markers(pr, verdict)].join("\n"),
+    () => [branded.heading(verdict), "", inert(withoutComments(reasoning.slice(0, 2000))), "", "This review ran past GitHub's length limit. The run's evidence holds it whole.", ...markers(pr)].join("\n"),
   ]);
 }
 
-/** What every body ends with, written after the model's text. Retention and the sweeps read these. */
-function markers(pr: PR, verdict: Verdict): string[] {
+/** What every body ends with, written after the model's text. Later reviews and the sweeps read these. */
+function markers(pr: PR): string[] {
   return [
     runMarker(STARTED),
-    // A delta review records the parent's head as its base, so retention never keeps it on the whole PR's diff.
     reviewedMarker(pr.headSha, pr.stack?.parentHead ?? pr.baseSha),
-    ...(verdict === "APPROVED" && policy.stories && stories?.status !== "ok" ? [EVIDENCE_UNSEEN_MARKER] : []),
     ...(measurements["gate.cost_complete"] ? [costMarker(measurements["gate.cost_usd"] ?? 0)] : []),
   ];
 }
@@ -1180,7 +1185,7 @@ function renderBody(pr: PR, verdict: Verdict, reasoning: string, llm: Reviewed |
       `shepherd ${VERSION} · head \`${pr.headSha.slice(0, 7)}\` · base \`${pr.baseRef}@${pr.baseSha.slice(0, 7)}\`${pr.stack ? ` · stacked on #${pr.stack.parent} \`${pr.stack.parentHead.slice(0, 7)}\`` : ""} · policy \`${policySource(`origin/${pr.defaultBranch}`).policy}\` · risk ${llm?.risk ?? "n/a"}`,
     ]),
     ...(full ? [] : runLink()),
-    ...markers(pr, verdict),
+    ...markers(pr),
   );
 
   return parts.join("\n").replace(/!\[([^\]]*)\]\(/g, "[image: $1]("); // no auto-fetched images: a markdown image is an exfil channel
@@ -1360,6 +1365,11 @@ function replay(last: number): void {
 /** Fetch the PR head, its base and the default branch, so both diff ends and trusted policy are local. */
 function fetchRefs(pr: PR): void {
   git(...GH_CREDENTIALS, "fetch", "-q", "origin", `refs/pull/${pr.number}/head`, pr.baseRef, `+refs/heads/${pr.defaultBranch}:refs/remotes/origin/${pr.defaultBranch}`);
+}
+
+/** The `/fix` commits on `pr` no person has approved. */
+function unseenIn(pr: PR, policy: Policy): string[] {
+  return unseenFixes(pr, policy.author_can_accept ?? false, (who) => TRUSTED_ASSOCIATIONS.has(effectiveAssociation("NONE", () => permissionOf(pr.repo, who, repoRoot))));
 }
 
 /** Every deterministic gate for `pr`, with policy and folder size grants read from the default branch. */

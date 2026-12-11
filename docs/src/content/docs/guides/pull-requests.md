@@ -123,7 +123,17 @@ For a comment command to take effect, all of these have to hold:
 
 ### When a push keeps the approval
 
-After a push that leaves the pull request's own diff byte-identical, such as a merge of the base branch that touched none of its files, Shepherd keeps the standing approval, runs no new review, and sets the status on the new head. If the diff changed, a policy gate fails, or anything is unclear, Shepherd runs a fresh review.
+After a push that leaves the pull request's own diff byte-identical, such as a merge of the base branch that touched none of its files, Shepherd keeps its approval, calls no model, and sets the status on the new head. It runs a fresh review if:
+
+- the diff changed, or holds a binary file
+- anything the review reads its rules from changed on the default branch, or can't be loaded: the policy, house rules, steering, rule packs and lenses wherever they live, and `CODEOWNERS`
+- Shepherd's version changed
+- a policy gate fails
+- the last review was a refusal or an escalation, even one a person approved
+- the pull request is [stacked](#stacked-pull-requests)
+- the policy sets `review.stories`, since each head has its own CI test evidence
+
+Shepherd recognises its approval by a fingerprint in the `shepherd` status link, which the job that sets the status writes. Workflow files from an earlier version don't write it: run `shepherd workflows --upgrade` and merge the change.
 
 A `/review` comment always runs a fresh review.
 

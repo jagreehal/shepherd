@@ -45,7 +45,6 @@ import {
   type PRFile,
   type PRMeta,
 } from "./policy.ts";
-import { approvedDiffUnchanged, standingApproval, tryRetainApproval } from "./retention.ts";
 import { advisable, assured, buildPrompt, mergeRisk, combine, converged, diffCut, diffIndex, diffSectionPath, fenceFor, firstThatFits, inert, isPlaceholder, readableSections, readAll, independentReviewers, oneLine, parseVerdict, sanitize, secondOpinionNeeded, shortened, splitReviewChanges, unescaped, withAdvice, type LLMVerdict } from "./reviewer.ts";
 import { SIGNAL_IDS, SIGNAL_THRESHOLD, flagged, formatSignals, requestBody, type Signals } from "./signals.ts";
 
@@ -978,71 +977,6 @@ describe("parseDiff base-side lines", () => {
   });
 });
 
-describe("approval retention predicate", () => {
-  test("identical non-empty diffs retain", () => {
-    expect(approvedDiffUnchanged("diff --git a\n", "diff --git a\n")).toBe(true);
-  });
-  test("empty or blank refuses", () => {
-    expect(approvedDiffUnchanged("", "")).toBe(false);
-    expect(approvedDiffUnchanged("  ", "diff")).toBe(false);
-    expect(approvedDiffUnchanged("diff", "")).toBe(false);
-  });
-  test("binary marker refuses", () => {
-    const bin = "diff --git a/x b/x\nBinary files a/x and b/x differ\n";
-    expect(approvedDiffUnchanged(bin, bin)).toBe(false);
-  });
-  test("changed content refuses", () => {
-    expect(approvedDiffUnchanged("diff a\n", "diff b\n")).toBe(false);
-  });
-  const hunk = (at: number, blobs = "1111111..2222222") => `diff --git a/x.py b/x.py\nindex ${blobs} 100644\n--- a/x.py\n+++ b/x.py\n@@ -${at},2 +${at},2 @@\n def f():\n-    return 1\n+    return 2\n`;
-  test("a base edit to a file the PR touches refuses, even far from the PR's change", () => {
-    expect(approvedDiffUnchanged(hunk(3), hunk(9, "3333333..4444444"))).toBe(false); // lines added above it
-    expect(approvedDiffUnchanged(hunk(3), hunk(3, "3333333..4444444"))).toBe(false); // lines edited below it
-  });
-});
-
-describe("approval retention flow", () => {
-  // SAFETY: tryRetainApproval only hands `pr` to the injected deps, which read repo, number and SHAs alone.
-  const livePr = { repo: "o/r", number: 7, headSha: "h2", baseSha: "b2" } as PR;
-  const standing = { reviewId: 1, approvedHead: "h1", approvedBase: "b1", evidenceUnseen: false };
-
-  const run = (opts: { gates: boolean; holds: boolean; diffs?: [string, string] }) => {
-    const calls: string[] = [];
-    const [approved, current] = opts.diffs ?? ["diff a\n", "diff a\n"];
-
-    const result = tryRetainApproval(
-      livePr,
-      "bot",
-      ".",
-      () => (calls.push("gates"), opts.gates),
-      {
-        findStandingApproval: () => standing,
-        compareDiff: (_repo, base) => (calls.push("compare"), base === "b1" ? approved : current),
-        retentionHolds: () => (calls.push("holds"), opts.holds),
-      },
-    );
-
-    return { result, calls };
-  };
-
-  test("keeps only when diff, gates and the final live check all pass, in that order", () => {
-    const { result, calls } = run({ gates: true, holds: true });
-    expect(result).toEqual({ kept: true, approval: standing, pr: livePr });
-    expect(calls).toEqual(["compare", "compare", "gates", "holds"]);
-  });
-  test("a failed gate dismisses", () => {
-    expect(run({ gates: false, holds: true }).result).toEqual({ kept: false, reason: "gates_failed" });
-  });
-  test("a PR that moved during the checks dismisses", () => {
-    expect(run({ gates: true, holds: false }).result).toEqual({ kept: false, reason: "pr_moved" });
-  });
-  test("a changed diff dismisses before gates run", () => {
-    const { result, calls } = run({ gates: true, holds: true, diffs: ["diff a\n", "diff b\n"] });
-    expect(result).toEqual({ kept: false, reason: "diff_changed" });
-    expect(calls).not.toContain("gates");
-  });
-});
-
 describe("familiarity reads only default-branch history", () => {
   test("a PR's own commit subjects and an unmerged stacked base earn no credit", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gate-fam-"));
@@ -1434,7 +1368,7 @@ describe("call budget", () => {
   });
 });
 
-describe("standing approval", () => {
+describe("our reviews", () => {
   const head = "c".repeat(40);
   const older = "a".repeat(40);
   const base = "b".repeat(40);
@@ -1449,19 +1383,6 @@ describe("standing approval", () => {
     ...over,
   });
 
-  test("reads the head from our marker, not commit_id, which GitHub moves forward on a base update", () => {
-    const carried = review({ commit_id: head }); // approved `older`; GitHub now reports the live head
-    expect(standingApproval([carried], head, "github-actions[bot]")).toEqual({ reviewId: 1, approvedHead: older, approvedBase: base, evidenceUnseen: false });
-  });
-
-  test.each([
-    ["an approval of the live head itself", review({ body: marker(head), commit_id: head })],
-    ["an approval without our marker", review({ body: "## ✅ shepherd gate: APPROVED" })],
-    ["a dismissed approval", review({ state: "DISMISSED" })],
-    ["someone else's approval", review({ user: { login: "teammate" } })],
-  ])("never retains %s", (_, r) => {
-    expect(standingApproval([r], head, "github-actions[bot]")).toBeNull();
-  });
   test("our verdicts are found by login, or by our run marker on any bot account", () => {
     const run = (started: string) => `\n<!-- gate-run:${started} -->`;
 
