@@ -34,7 +34,7 @@ jobs:
     outputs:
       asked: ${{ steps.who.outputs.asked }}
     env:
-      SHEPHERD_VERSION: ${{ vars.SHEPHERD_VERSION || '0.29.0' }} # pinned, as in shepherd.yml
+      SHEPHERD_VERSION: ${{ vars.SHEPHERD_VERSION || '0.30.0' }} # pinned, as in shepherd.yml
       PR: ${{ github.event.issue.number }}
     steps:
       - id: who

@@ -1,5 +1,11 @@
 # @jagreehal/shepherd
 
+## 0.30.0
+
+### Minor Changes
+
+- 9257088: - Each blocking finding now ends with a brief for whoever fixes it: where else the mistake occurs, what must be true once it's fixed, what to keep working, and the test to add. Local reviews, CI reviews, `/fix` and triage all use it.
+
 ## 0.29.0
 
 ### Minor Changes
