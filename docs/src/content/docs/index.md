@@ -30,6 +30,7 @@ Pick the page for what you need to do:
 | You want to | Read |
 | --- | --- |
 | Review each pull request in CI | [Set up the review in GitHub Actions](/shepherd/integrations/github-actions/) |
+| See one pull request go from review to merge | [Follow a pull request from review to merge](/shepherd/guides/worked-example/) |
 | Read a review on your pull request and respond to it | [Read and respond to a review](/shepherd/guides/pull-requests/) |
 | Change what the review flags | [Customize Shepherd for your team](/shepherd/start/customize/) |
 | Review and fix from your coding agent | [Run your first review](/shepherd/start/quickstart/) |
