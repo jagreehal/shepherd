@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -9,6 +9,25 @@ import { houseRulesPrompt, linkedRuleFlags, promptRules, readHouseRules, ruleLin
 import { PolicySchema, scrutinyFlags } from "./policy.ts";
 
 const houseRules = (repo: string, ref: string, paths: string[] = []) => houseRulesPrompt(readHouseRules(repo, ref, paths).rules);
+
+test("a house rule the default branch has and git cannot read is named, and a link to a missing file is not", () => {
+  const repo = mkdtempSync(path.join(tmpdir(), "gate-house-"));
+  const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+
+  git("init", "-q", "-b", "main");
+  writeFileSync(path.join(repo, "REVIEW.md"), "Block on casts.\n");
+  writeFileSync(path.join(repo, "AGENTS.md"), "See [old](gone.md) and [history](big.md).\n");
+  writeFileSync(path.join(repo, "big.md"), "x".repeat(2_000_000)); // past execFileSync's own limit, so house_rules_chars leaves it out, not git
+  git("add", "-A");
+  git("commit", "-qm", "rules");
+  expect(readHouseRules(repo, "main", [])).toMatchObject({ unread: [], skipped: [expect.stringContaining("big.md: none of it was read")] });
+  expect(readHouseRules(repo, "no-such-ref", [])).toEqual({ rules: [], skipped: [], unread: ["the house rules could not be read from no-such-ref"] });
+
+  const blob = git("rev-parse", "main:REVIEW.md");
+
+  rmSync(path.join(repo, ".git/objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+  expect(readHouseRules(repo, "main", []).unread).toEqual(["REVIEW.md could not be read from main"]);
+});
 
 const edits = (repo: string, paths: string[]) => linkedRuleFlags(readHouseRules(repo, "main", paths).rules, paths);
 

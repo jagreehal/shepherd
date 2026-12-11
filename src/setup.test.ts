@@ -19,7 +19,7 @@ describe("first-run setup", () => {
       return { ok: true, out: "" };
     };
 
-    const done = githubSetup(gh, { repo: "o/r", branch: "main", secrets: [{ name: "OPENCODE_API_KEY", value: "secret-value" }, { name: "ANTHROPIC_API_KEY", value: undefined }] });
+    const done = githubSetup(gh, { repo: "o/r", branch: "main", allowRepositorySecrets: true, secrets: [{ name: "OPENCODE_API_KEY", value: "secret-value" }, { name: "ANTHROPIC_API_KEY", value: undefined }] });
     const secret = calls.find((c) => c.args[0] === "secret")!;
 
     expect(secret.input).toBe("secret-value");
@@ -56,7 +56,7 @@ describe("first-run setup", () => {
       return { gh, calls };
     };
 
-    const setup = (gh: Gh) => githubSetup(gh, { repo: "o/r", environment: "shepherd", branch: "main", secrets: [{ name: "K", value: "v" }] });
+    const setup = (gh: Gh, allowRepositorySecrets = false) => githubSetup(gh, { repo: "o/r", environment: "shepherd", branch: "main", secrets: [{ name: "K", value: "v" }], allowRepositorySecrets });
 
     test("is created, or an open one closed, so only the default branch reads it, and the key goes there", () => {
       for (const env of [null, { policy: null }]) {
@@ -83,11 +83,18 @@ describe("first-run setup", () => {
       }
     });
 
-    test("that cannot be created puts the key on the repository and says so; one that cannot be read sets nothing", () => {
-      const free = github(null, false);
+    test("that cannot be limited gets no key, unless asked to; one that cannot be read sets nothing", () => {
+      // GitHub refused to create it, or keeps it open to every branch.
+      for (const [env, target] of [[null, ""], [{ policy: null }, " --env shepherd"]] as const) {
+        const { calls, gh } = github(env, false);
 
-      expect(setup(free.gh).lines.join()).toContain("any branch's workflow can read it");
-      expect(free.calls).toContain("secret set K --repo o/r");
+        expect(setup(gh).todo.join()).toContain("--allow-repository-secrets");
+        expect(calls.some((c) => c.startsWith("secret"))).toBe(false);
+        expect(setup(gh, true).lines.join()).toContain("secret    K");
+        expect(calls).toContain(`secret set K --repo o/r${target}`);
+      }
+
+      expect(githubSetup(github(null).gh, { repo: "o/r", branch: "main", secrets: [{ name: "K", value: "v" }] }).todo.join()).toContain("--allow-repository-secrets");
 
       const calls: string[] = [];
       const down = setup((args) => (calls.push(args.join(" ")), { ok: false, out: "" }));

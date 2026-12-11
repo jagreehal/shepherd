@@ -180,7 +180,8 @@ const Pull = z.object({
 
 const File = z.object({ filename: z.string(), previous_filename: z.string().optional(), additions: z.number(), deletions: z.number(), status: z.string() });
 
-const ReviewRow = z.object({ id: z.number(), user: Login, state: z.string(), body: z.string(), commit_id: z.string(), author_association: z.string().optional() });
+// GitHub sends null for a deleted account, and for a commit it no longer has.
+const ReviewRow = z.object({ id: z.number(), user: Login.nullable().transform((u) => u ?? { login: "ghost" }), state: z.string(), body: z.string(), commit_id: z.string().nullable().transform((sha) => sha ?? ""), author_association: z.string().optional() });
 
 /** One review thread as the threads query reads it. */
 export const ThreadNode = z.object({
@@ -190,13 +191,14 @@ export const ThreadNode = z.object({
   path: z.string(),
   line: z.number().nullable().default(null), // where it sits on the head; null once the code under it changed
   originalLine: z.number().nullable().default(null), // where it was posted
-  comments: z.object({ totalCount: z.number(), nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string() }).nullable(), body: z.string(), createdAt: z.string(), originalCommit: z.object({ oid: z.string() }).nullable().default(null) })) }),
+  resolvedBy: Login.nullish(),
+  comments: z.object({ totalCount: z.number(), nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string() }).nullable(), url: z.string().optional(), body: z.string(), createdAt: z.string(), originalCommit: z.object({ oid: z.string() }).nullable().default(null) })) }),
 });
 
 const ThreadPage = z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ reviewThreads: z.object({ nodes: z.array(ThreadNode) }) }) }) }) });
 
 // REST lists inline comments without their thread's resolution, so threads come from GraphQL.
-const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:50){totalCount nodes{author{login __typename} body createdAt originalCommit{oid}}}}}}}}`;
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine resolvedBy{login} comments(first:50){totalCount nodes{author{login __typename} url body createdAt originalCommit{oid}}}}}}}}`;
 
 const IssueNode = z.object({
   number: z.number(),
@@ -226,12 +228,12 @@ export function reviewThreads(repo: string, number: number, cwd: string): Thread
 
   return z
     .array(ThreadPage)
-    .parse(JSON.parse(gh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${THREADS_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`], cwd)))
+    .parse(JSON.parse(gh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${THREADS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`], cwd)))
     .flatMap((p) => p.data.repository.pullRequest.reviewThreads.nodes);
 }
 
 // GraphQL names a bot account without the `[bot]` suffix REST uses; restore it so logins match everywhere.
-const threadLogin = (c: Thread["comments"]["nodes"][number]) => (c.author ? `${c.author.login}${c.author.__typename === "Bot" ? "[bot]" : ""}` : "ghost");
+export const threadLogin = (c: Thread["comments"]["nodes"][number]) => (c.author ? `${c.author.login}${c.author.__typename === "Bot" ? "[bot]" : ""}` : "ghost");
 
 export type Review = { user: string; state: string; body: string; commit: string; isCurrentHead: boolean };
 
@@ -240,6 +242,9 @@ export type InlineComment = { user: string; path: string; body: string; outdated
 
 /** A finding from an earlier review whose thread is still open and holds only our comments. `line` is null once the code under it changed. */
 export type OpenFinding = { id: string; path: string; line: number | null; body: string };
+
+/** A finding an earlier review raised and a later one ruled fixed, with the link to its thread. */
+export type FixedFinding = { path: string; line: number | null; url: string; body: string };
 
 export type Comment = { user: string; body: string; created: string; reactions: string[] };
 
@@ -266,6 +271,7 @@ export type PR = {
   reviews: Review[];
   inline: InlineComment[];
   openFindings?: OpenFinding[];
+  fixedFindings?: FixedFinding[];
   discussion: Comment[];
   reactions: { user: string; content: string; created: string }[];
   commits: { sha: string; message: string }[];
@@ -301,7 +307,7 @@ export function sameRepoIssues(pages: z.infer<typeof IssuesPages>, repo: string,
  * have found tightens the review, so going on without it would fail open.
  */
 function closingIssues(owner: string, name: string, number: number, cwd: string): LinkedIssue[] {
-  const pages = IssuesPages.parse(JSON.parse(gh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${ISSUES_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`], cwd)));
+  const pages = IssuesPages.parse(JSON.parse(gh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${ISSUES_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`], cwd)));
 
   return sameRepoIssues(pages, `${owner}/${name}`, (issue) => paginated(z.object({ name: z.string() }), `repos/${owner}/${name}/issues/${issue}/labels`, cwd).map((l) => l.name));
 }
@@ -319,6 +325,9 @@ const reactionList = (r: Record<string, number | string> | undefined) => {
   return out;
 };
 
+/** A finding as its reviewer wrote it, without the header and marker it posted with. */
+const findingText = (body: string) => body.replace(AUTOMATED_HEADER, "").replace(RUN_MARKER, "").trim();
+
 const OPEN_FINDINGS_CHARS = 90_000; // the prompt's share for earlier findings
 
 /** Our open threads for a review to rule on, each whole. One that does not fit is left out, so nothing rules on it and it stays open. */
@@ -327,7 +336,7 @@ export function openFindings(threads: Thread[], logins: string[]): OpenFinding[]
 
   return threads.flatMap((t) => {
     if (t.isResolved || !logins.some((login) => ownThread(t, login))) return [];
-    const body = t.comments.nodes.map((c) => c.body.replace(AUTOMATED_HEADER, "").replace(RUN_MARKER, "").trim()).join("\n");
+    const body = t.comments.nodes.map((c) => findingText(c.body)).join("\n");
 
     if (body.length > room) {
       console.error(`earlier finding at ${t.path} does not fit the prompt: its thread stays open`);
@@ -339,6 +348,35 @@ export function openFindings(threads: Thread[], logins: string[]): OpenFinding[]
 
     return [{ id: t.id, path: t.path, line: t.line, body }];
   });
+}
+
+const FIXED_FINDINGS = 20;
+
+/**
+ * Where a finding's thread stands. The reviewer's bot resolves a thread only when it rules the finding fixed, so one
+ * anyone else resolved is `closed`: they fixed it or set it aside, and GitHub does not say which.
+ */
+export function settled(t: Thread): "open" | "fixed" | "closed" {
+  if (!t.isResolved) return "open";
+  const first = t.comments.nodes[0];
+
+  return first?.author?.__typename === "Bot" && t.resolvedBy?.login.replace(/\[bot\]$/, "") === first.author.login ? "fixed" : "closed";
+}
+
+/** The newest findings ruled fixed on this PR, for a review to say when one is back. One that came back since is its later thread's. */
+export function fixedFindings(threads: Thread[], logins: string[]): FixedFinding[] {
+  const raised = threads.flatMap((t) => t.comments.nodes.slice(0, 1)).filter((c) => logins.includes(threadLogin(c)) || isOwnBot(threadLogin(c), c.body));
+
+  return threads
+    .filter((t) => settled(t) === "fixed" && logins.some((login) => ownThread(t, login)))
+    .filter((t) => !raised.some((c) => c.body.includes(`](${t.comments.nodes[0]?.url})`)))
+    .sort((a, b) => b.comments.nodes[0]!.createdAt.localeCompare(a.comments.nodes[0]!.createdAt)) // SAFETY: ownThread holds only for a thread with a comment
+    .slice(0, FIXED_FINDINGS)
+    .flatMap((t) => {
+      const { url, body } = t.comments.nodes[0]!; // SAFETY: as above
+
+      return url ? [{ path: t.path, line: t.originalLine, url, body: findingText(body) }] : [];
+    });
 }
 
 export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR {
@@ -389,6 +427,7 @@ export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR
         .filter((c) => !exclude.includes(c.user) && !isOwnBot(c.user, c.body)),
     ),
     openFindings: openFindings(threads, exclude),
+    fixedFindings: fixedFindings(threads, exclude),
     discussion: notOurs(paginated(CommentRow, `${base}/issues/${number}/comments`, cwd)).map((c) => ({
       user: c.user.login,
       body: c.body,
@@ -539,7 +578,7 @@ const reviewedHead = (r: ReviewRecord) => reviewedShas(r)?.head ?? r.commit_id;
  */
 export const isOurs = (r: ReviewRecord, botLogin: string) => r.user.login === botLogin || isOwnBot(r.user.login, r.body);
 
-const isOwnBot = (login: string, body: string) => login.endsWith("[bot]") && RUN_MARKER.test(body);
+export const isOwnBot = (login: string, body: string) => login.endsWith("[bot]") && RUN_MARKER.test(body);
 
 /**
  * The gate's latest verdict on a PR and the head it reviewed, for a reader that does not know the gate's login:
@@ -586,6 +625,48 @@ export function compareDelta(repo: string, from: string, to: string, cwd: string
 }
 
 const OpenPR = z.object({ number: z.number(), headRefOid: z.string(), isCrossRepository: z.boolean() });
+
+const MergedPage = z.object({
+  data: z.object({
+    repository: z.object({
+      pullRequests: z.object({
+        pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+        nodes: z.array(z.object({ number: z.number(), title: z.string(), body: z.string(), mergedAt: z.string(), updatedAt: z.string() })),
+      }),
+    }),
+  }),
+});
+
+type MergedPRs = z.infer<typeof MergedPage>["data"]["repository"]["pullRequests"];
+
+const MERGED_QUERY = "query($o:String!,$n:String!,$after:String){repository(owner:$o,name:$n){pullRequests(states:MERGED,first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title body mergedAt updatedAt}}}}";
+
+const mergedPage = (repo: string, cwd: string) => (after: string | null) => {
+  const [owner = "", name = ""] = repo.split("/");
+
+  return call(MergedPage, ["api", "graphql", "-f", `query=${MERGED_QUERY}`, "-f", `o=${owner}`, "-f", `n=${name}`, ...(after ? ["-f", `after=${after}`] : [])], cwd).data.repository.pullRequests;
+};
+
+/**
+ * The `limit` pull requests merged last, newest first, with the body GitHub's Revert button writes. GitHub cannot sort by
+ * merge time, but a pull request is never last updated before it merged: once the oldest one kept merged no earlier than
+ * the last update on a page, no later page can hold a newer merge.
+ */
+export function mergedPRs(limit: number, repo: string, cwd: string, read: (after: string | null) => MergedPRs = mergedPage(repo, cwd)): MergedPRs["nodes"] {
+  const merged = new Map<number, MergedPRs["nodes"][number]>(); // by number: an update between pages repeats a row
+
+  for (let after: string | null = null; ; ) {
+    const { nodes, pageInfo } = read(after);
+
+    for (const p of nodes) merged.set(p.number, p);
+    const newest = [...merged.values()].sort((a, b) => b.mergedAt.localeCompare(a.mergedAt)).slice(0, limit);
+    const oldest = newest[limit - 1];
+    const updated = nodes.at(-1)?.updatedAt;
+
+    if (!pageInfo.hasNextPage || !updated || (oldest && oldest.mergedAt >= updated)) return newest;
+    after = pageInfo.endCursor;
+  }
+}
 
 /** Open PRs into `base` whose head lives in this repository: the candidates for a stacked parent. */
 export const openPRsInto = (base: string, cwd: string) =>
@@ -730,7 +811,7 @@ export function postVerdict(pr: PR, verdict: Verdict, body: string, opts: PostOp
 }
 
 /** How far apart, in lines, a finding and a thread can sit and still be the same place. */
-const NEAR = 3;
+export const NEAR = 3;
 
 /** What a review does with the PR's threads: the findings it posts, our threads it resolves, and what stays open. */
 export type ThreadPlan = { post: Anchored[]; retire: string[]; open: number };
@@ -741,8 +822,9 @@ export type Ruling = { id: string; fixed: boolean; at: { path: string; line: num
 /**
  * Settles shepherd's own threads against this review. A thread of ours resolves only when the review ruled its finding
  * fixed, and never on the head it was raised on: nothing has changed since. A finding near a thread of ours that stays
- * open is that thread again and posts nothing new. `open` counts the threads left that are ours or that a person wrote
- * in, plus the ones this review posts; other tools' threads are theirs.
+ * open is that thread again and posts nothing new; one that returns after a fix is never a thread
+ * that was open beside it. `open` counts the threads left that are ours or that a person wrote in, plus the ones this review
+ * posts; other tools' threads are theirs.
  */
 export function planThreads(threads: Thread[], anchors: Anchored[], rulings: Ruling[], headSha: string, botLogin: string): ThreadPlan {
   const ours = (t: Thread) => ownThread(t, botLogin);
@@ -751,10 +833,17 @@ export function planThreads(threads: Thread[], anchors: Anchored[], rulings: Rul
   const retire = open.flatMap((t) => (ours(t) && ruled.get(t.id)?.fixed && t.comments.nodes[0]?.originalCommit?.oid !== headSha ? [t.id] : []));
   const left = open.filter((t) => !retire.includes(t.id));
 
+  // A thread no newer than the fixed finding was open beside it, so it isn't that finding's return.
+  const beside = (t: Thread, returns: string) => {
+    const [first, then] = [threads.flatMap((o) => o.comments.nodes.slice(0, 1)).find((c) => c.url === returns), t.comments.nodes[0]];
+
+    return !!first && !!then && (then.createdAt <= first.createdAt || (then.originalCommit !== null && then.originalCommit.oid === first.originalCommit?.oid));
+  };
+
   const same = (t: Thread, a: Anchored) => {
     const at = ruled.get(t.id)?.at ?? t;
 
-    return ours(t) && at.path === a.path && at.line !== null && Math.abs(at.line - a.line) <= NEAR;
+    return ours(t) && at.path === a.path && at.line !== null && Math.abs(at.line - a.line) <= NEAR && !(a.returns && beside(t, a.returns));
   };
 
   const post = anchors.filter((a) => !left.some((t) => same(t, a)));

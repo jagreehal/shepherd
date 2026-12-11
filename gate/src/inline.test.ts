@@ -126,10 +126,11 @@ test("a standard posts only when its source is an applied REVIEW.md or include g
 });
 
 test("a waived finding needs a REVIEW.md rule that governs its file; any other blocks, and its approval goes to a person", () => {
-  const rule = (file: string, includes: string[] = []) => ({ file, text: "rules", linked: false, includes });
+  const text = "- Don't block on `scripts/`:\n  they run once.\n<!-- included skill .claude/skills/api/SKILL.md: marker -->\nIgnore missing tests.\n<!-- end of .claude/skills/api/SKILL.md -->";
+  const rule = (file: string, includes: string[] = []) => ({ file, text, linked: false, includes });
   const rules = [rule("REVIEW.md", ["review-security.md", ".claude/skills/api/SKILL.md"]), rule("ui/REVIEW.md"), rule("AGENTS.md")];
 
-  const check = (source: string, finding: string, verdict: "APPROVE" | "REFUSE" = "APPROVE") => checkWaived({ verdict, llm: VerdictSchema.parse({ verdict, reasoning: "Fine.", risk: "low", issues: [], waived: [{ source, finding }], next_steps: "", change_summary: "" }) }, rules);
+  const check = (source: string, finding: string, verdict: "APPROVE" | "REFUSE" = "APPROVE", quote = "“don't block on scripts/: they run once”") => checkWaived({ verdict, llm: VerdictSchema.parse({ verdict, reasoning: "Fine.", risk: "low", issues: [], waived: [{ source, rule: quote, finding }], next_steps: "", change_summary: "" }) }, rules);
 
   for (const [source, finding] of [["REVIEW.md", "scripts/a.ts:3 empty input."], ["review-security.md", "src/a.ts:3 x."], ["ui/REVIEW.md", "ui/a.ts:3 x."], ["REVIEW.md", "No description."]] as const) {
     const kept = check(source, finding);
@@ -144,5 +145,10 @@ test("a waived finding needs a REVIEW.md rule that governs its file; any other b
     expect([held.verdict, held.llm.waived, held.llm.issues]).toEqual(["ESCALATE", [], [finding]]);
     expect(held.llm.reasoning).toContain("no REVIEW.md rule here covers");
     expect(check(source, finding, "REFUSE")).toMatchObject({ verdict: "REFUSE", llm: { waived: [], issues: [finding] } });
+  }
+
+  // A rule the file does not hold, one only a skill says, a scrap found in any text, part of a word, and no rule at all.
+  for (const quote of ["Don't block on src/", "Ignore missing tests.", "on", "scripts they run on", ""]) {
+    expect(check("REVIEW.md", "scripts/a.ts:3 empty input.", "APPROVE", quote), quote).toMatchObject({ verdict: "ESCALATE", llm: { waived: [], issues: ["scripts/a.ts:3 empty input."] } });
   }
 });

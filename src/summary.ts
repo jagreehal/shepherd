@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { BRANDING } from "./config.ts";
 import { changedRanges, covers } from "./local.ts";
+import { undoes } from "../gate/src/findings.ts";
 import { isAutomatedComment } from "../gate/src/github.ts";
 
 const Severity = z.enum(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NIT"]);
@@ -337,7 +338,7 @@ const checkedBlock = (f: z.infer<typeof Finding>) =>
     ? ["", "<details>", `<summary>🔎 How this was checked (${f.checked.length} command${f.checked.length === 1 ? "" : "s"})</summary>`, "", ...f.checked.flatMap((c) => ["```bash", defuse(c.command).replaceAll("```", ""), "```", "", `> ${defuse(c.result.slice(0, 500), true)}`, ""]), "</details>"]
     : [];
 
-const reintroduced = (f: z.infer<typeof Finding>) => (f.reintroduces ? ["", `↩️ This undoes the fix for [a finding resolved earlier](${f.reintroduces}).`] : []);
+const reintroduced = (f: z.infer<typeof Finding>) => (f.reintroduces ? ["", undoes(f.reintroduces)] : []);
 
 // A finding's text past its title, so a body that opens with the title does not repeat it.
 const detail = (f: z.infer<typeof Finding>) => (f.title && f.body.startsWith(f.title) ? f.body.slice(f.title.length).replace(/^[\s.;:,–—-]+/, "") : f.body);

@@ -48,6 +48,7 @@ The top of `config.yml` decides what Shepherd reviews and fixes; `review:` decid
 ```bash
 shepherd config validate                     # config.yml and its lenses
 shepherd gate config --policy-dir .shepherd  # the review: section
+shepherd gate replay --policy-dir .shepherd  # what that policy does with pull requests you already merged
 shepherd preview --working-tree              # the plan for your current change
 ```
 

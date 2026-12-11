@@ -12,7 +12,7 @@
 // shepherd local status [--base <ref>]              (is the change on disk the one a complete review covered?)
 // shepherd local review [--base <ref>] [--json] [--timeout <seconds>]  (one model review of that change, no agent: exits 1 on findings, 2 when it could not run)
 // shepherd local demo [<dir>]                       (a repository with planted bugs to try /shepherd --local on)
-// shepherd init [--preset review-only|local-fix|push] [--from <pack>] [--stacks] [--model <id>]  (scaffold .shepherd/config.yml)
+// shepherd init [--preset review-only|local-fix|push] [--from <pack>] [--stacks] [--model <id>] [--allow-repository-secrets]  (scaffold .shepherd/config.yml)
 // shepherd config validate                          (the working tree's policy: exits 1 on a problem)
 // shepherd config schema                            (the JSON Schema of .shepherd/config.yml, for editors)
 // shepherd config explain [--json] [--working-tree] (effective policy and where each setting came from)
@@ -114,7 +114,7 @@ const USAGE = `usage: shepherd install   [--project | --target <dir>] [--link] [
        shepherd local status [--base <ref>]
        shepherd local review [--base <ref>] [--json] [--timeout <seconds>]
        shepherd local demo [<dir>]
-       shepherd init [--preset review-only|local-fix|push] [--from <pack>] [--stacks] [--model <id>] [--yes]
+       shepherd init [--preset review-only|local-fix|push] [--from <pack>] [--stacks] [--model <id>] [--yes] [--allow-repository-secrets]
        shepherd review <pr>
        shepherd status <pr>
        shepherd gate <pr> [--post] (shepherd gate --help for its options)
@@ -186,6 +186,7 @@ const { values: opts, positionals } = parseArgs({
     outputs: { type: "boolean", default: false }, // ci-settings: key=value lines for $GITHUB_OUTPUT
     "aws-region": { type: "string" }, // workflows: the reviewer's Bedrock region
     stacks: { type: "boolean", default: false }, // init: add a lens for each stack the repository uses
+    "allow-repository-secrets": { type: "boolean", default: false }, // init: store the key even where any branch's workflow can read it
     yes: { type: "boolean", short: "y", default: false }, // init: set the secrets and the approval setting without asking
     pr: { type: "string" }, // acceptance: the PR whose threads must stay as they were; trace: the PR; summary, inline: the PR whose review threads a link may name
     round: { type: "string" }, // trace: the quality-loop round
@@ -661,7 +662,7 @@ if (command === "install") {
       return { ok: r.status === 0, out: r.stdout ?? "" };
     };
 
-    const done = githubSetup(gh, { repo, secrets, environment, branch });
+    const done = githubSetup(gh, { repo, secrets, environment, branch, allowRepositorySecrets: opts["allow-repository-secrets"] });
 
     for (const line of done.lines) console.log(line);
     todo.push(...done.todo);

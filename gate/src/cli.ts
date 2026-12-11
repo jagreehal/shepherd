@@ -2,6 +2,7 @@
 // gate <pr-number> [--dry-run] [--post] [--label <name>] [--json <path>] [--policy-dir <dir>] [-v]
 // shepherd gate init   copies .shepherd/ and the workflow into the current repo
 // shepherd gate rule <template>   copies a bundled rule pack (observability) into .shepherd/rules/
+// shepherd gate replay   says where the policy would have sent pull requests that already merged
 //
 // Pipeline: (retention?) → retract stale approvals → fetch → gates → (wait for
 // in-flight reviewer bots) → familiarity → LLM review → verdict → post → sweep.
@@ -17,7 +18,7 @@ import { z } from "zod";
 import { notify, notifyOn } from "./notify.ts";
 import { computeFamiliarity, ensureFullHistory, familiarityEvidence, type AuthorFamiliarity } from "./familiarity.ts";
 import { addWorktree } from "./git-safe.ts";
-import { AUTOMATED_HEADER, issueComments, callTimeout, EVIDENCE_UNSEEN_MARKER, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, filesPeopleHold, openFindings, pinnedPacks, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
+import { AUTOMATED_HEADER, issueComments, callTimeout, EVIDENCE_UNSEEN_MARKER, lastReviewed, priorRounds, refusedRounds, checkRuns, effectiveAssociation, permissionOf, filesPeopleHold, openFindings, pinnedPacks, TRUSTED_ASSOCIATIONS, withoutComments, compareDelta, dismissOwnApprovals, GH_CREDENTIALS, fetchPR, openPRsInto, listReviews, mergedPRs, foldSuperseded, postVerdict, reconcilePosted, repoSlug, checkFor, planThreads, resolveIfOurs, reviewThreads, setCheck, reviewedMarker, runMarker, scrub, scrubJson, withBudget, type PR, type ReviewRecord, type Round, type Verdict } from "./github.ts";
 import {
   addedSecrets,
   DEFAULTS_DIR,
@@ -59,9 +60,11 @@ import {
   type ScopeBudget,
 } from "./policy.ts";
 import { fixFindings } from "./fix.ts";
+import { replayReport, reverted, type Replayed } from "./replay.ts";
 import { houseRulesPrompt, linkedRuleFlags, promptRules, readHouseRules } from "./house-rules.ts";
 import { tryRetainApproval, type RetentionResult } from "./retention.ts";
 import { incrementalDiff } from "./delta.ts";
+import { costMarker, findingsLine, linkReturned, reportReturned } from "./findings.ts";
 import { checkWaived, lineComments, reviewFileStandards, threadRulings } from "./inline.ts";
 import { leadsAt } from "./leads.ts";
 import { explainFailure, failureText } from "./provider-errors.ts";
@@ -69,7 +72,7 @@ import { catalogPrice } from "./prices.ts";
 import { beginReviewSpan, endReviewSpan, inReviewSpan, keyEnvFor, keySource, parseModelId, reviewMeasurements, summarizeRun, type ReviewAttributes } from "./llm.ts";
 import { configSummary, effectiveConfig, setting, useSettings, type Settings } from "./config.ts";
 import { egressRefusals } from "./isolated-cli.ts";
-import { advisable, assured, type Backend, combine, converged, diffCut, fenceFor, firstThatFits, heldForRules, inert, mergeRisk, oneLine, unseenFixes, readAll, type Combined, review, reviewers, secondOpinionNeeded, shortened, withAdvice, type LLMVerdict, type Opinion, type Reviewed } from "./reviewer.ts";
+import { advisable, assured, type Backend, combine, converged, diffCut, fenceFor, firstThatFits, heldForRules, inert, mergeRisk, oneLine, unreadRules, unseenFixes, readAll, type Combined, review, reviewers, secondOpinionNeeded, shortened, withAdvice, type LLMVerdict, type Opinion, type Reviewed } from "./reviewer.ts";
 import { flagged, riskSignals, type Signals } from "./signals.ts";
 import { approvedOn, stackedParent, wrongBase, type StackDeps, type WrongBase } from "./stack.ts";
 import { ghFetch, loadPolicy as loadTeamPolicy } from "../../src/config.ts";
@@ -96,6 +99,7 @@ const MAX_REVIEW_BODY = 60_000; // GitHub refuses a review body past 65,536 char
 const USAGE = `usage: shepherd gate <pr-number> [--dry-run] [--post] [--label <name>] [--json <path>] [--policy-dir <dir>] [-v]
        shepherd gate init [--model <id>] [--region <aws-region>] [--strict] [--environment <name>] [--aws-oidc] [--status-app] [--ci-fix] [--upgrade]
        shepherd gate fix <pr-number> [--json <path>] [-v]
+       shepherd gate replay [--last <n>] [--policy-dir <dir>]
        shepherd gate config [--json] [--policy-dir <dir>]
        shepherd gate rule <template>`;
 
@@ -171,6 +175,7 @@ const { values: opts, positionals } = args({
     upgrade: { type: "boolean", default: false }, // init: rewrite existing workflows from this gate's templates, keeping their choices
     "ci-fix": { type: "boolean", default: false }, // init: add the workflow a `/fix` comment starts
     handoff: { type: "boolean", default: false }, // fix: the patch is for a job that pushes it, so the policy must say push
+    last: { type: "string", default: "20" }, // replay: how many merged pull requests to read
     "policy-dir": { type: "string" }, // a local run: read .shepherd/ files from this directory instead of the default branch
   },
 });
@@ -340,6 +345,11 @@ if (opts["policy-dir"]) {
 
   useLocalPolicy(path.resolve(opts["policy-dir"]));
   console.log(`policy: .shepherd/ files from ${opts["policy-dir"]} first, then the default branch (local run, nothing posted)`);
+}
+
+if (positionals[0] === "replay") {
+  replay(Number(opts.last));
+  process.exit(0);
 }
 
 const prNumber = Number(positionals[0] === "fix" ? positionals[1] : positionals[0]);
@@ -574,11 +584,11 @@ const flags = titleFlags(policy, pr.title, gated.denied);
 
 const rules = ruleFlags(policy, pr.files.map((f) => f.filename), (rel) => readTrusted(repoRoot, rel, trustedRef), pinnedPacks(repoRoot));
 
-for (const m of [...inherited, ...rules.missing]) console.error(`team rules not applied: ${m}`);
-
 // The house rules for the directories this PR touches, read once from the default branch: the reviewer's prompt, the
 // files the full review lists as applied, and the flag on an edit to a file they link to.
-const { rules: houseRules, skipped: houseRulesSkipped } = readHouseRules(repoRoot, trustedRef, pr.files.map((f) => f.filename));
+const { rules: houseRules, skipped: houseRulesSkipped, unread: houseRulesUnread } = readHouseRules(repoRoot, trustedRef, pr.files.map((f) => f.filename));
+
+for (const m of [...inherited, ...rules.missing, ...houseRulesUnread]) console.error(`team rules not applied: ${m}`);
 
 const scrutiny = [...scrutinyFlags(policy, pr.files.map((f) => f.filename)), ...suppressionFlags(pr.diff), ...testMarkerFlags(pr.diff), ...incidentFlags(pr.issues ?? []), ...rules.flags, ...linkedRuleFlags(houseRules, pr.files.map((f) => f.filename))];
 
@@ -712,6 +722,9 @@ let body: string;
 // What the model hears when it is called: whenever the gates passed, and on a denial with `advise_on_deny`.
 let advisory: Reviewed | null = null;
 
+// An advisory run that failed spent tokens nobody counted.
+let unfinished = false;
+
 const input = {
   pr,
   gates: gated.gates,
@@ -743,6 +756,7 @@ if (opts["dry-run"]) {
       advisory = await inReviewSpan(() => review(backends[0]!, input, loadGuidance(repoRoot, trustedRef, houseRules), exploreRoot, opts.verbose));
       body = withAdvice(body, advisory);
     } catch (e) {
+      unfinished = true;
       console.error(`advisory review failed, refusing without it: ${String(e instanceof Error ? e.message : e).split("\n")[0]}`);
     }
   }
@@ -768,8 +782,9 @@ if (opts["dry-run"]) {
 
     // Checked on the combined verdict: a disagreement has already escalated, and only an approval can be held back.
     outcome = checkWaived(readAll(assured(outcome), diffCut(pr.diff), opinion ? [llm, opinion] : [llm]), houseRules);
+    outcome = reportReturned({ ...outcome, llm: reviewFileStandards(outcome.llm, houseRules) }, pr.fixedFindings ?? [], [...llm.threads, ...(opinion?.threads ?? [])]);
     verdict = VERDICT_OF[outcome.verdict];
-    llm = reviewFileStandards({ ...llm, ...outcome.llm }, houseRules);
+    llm = { ...llm, ...outcome.llm };
     body = llm.reasoning;
   } catch (e) {
     verdict = "ERROR";
@@ -786,7 +801,12 @@ if (opts["dry-run"]) {
 // Only a model's refusal counts toward the cap.
 if (llm) ({ verdict, body } = converged({ verdict, body }, rounds));
 
-({ verdict, body } = heldForRules({ verdict, body }, [...inheritedUnread, ...rules.unread]));
+({ verdict, body } = heldForRules({ verdict, body }, [...inheritedUnread, ...rules.unread, ...houseRulesUnread]));
+
+const measurements = reviewMeasurements([llm, opinion, advisory].flatMap((r) => r ? [r.run] : []), verdict === "ERROR" || unfinished);
+
+// Where the PR's finding threads stand, once this review has read them.
+let tally: string | null = null;
 
 const weakened = weakenedCount(stories);
 
@@ -875,12 +895,16 @@ if (opts.post) {
   // Each line comment says what it does to the verdict, in the review's own glyph.
   const grade = verdict === "REFUSED" ? `${branded.REFUSED} **Blocks approval**` : `${branded.ESCALATE} **Needs a person**`;
   // A stacked review reads the delta over its parent, and GitHub anchors comments to the PR's own diff.
-  const anchors = pr.stack ? [] : lineComments(verdict, llm, pr.diff, { blocking: grade, standard: `${branded.fix} **Coding standard**` }, (t) => inert(withoutComments(t)));
+  const found = pr.stack ? [] : lineComments(verdict, llm, pr.diff, { blocking: grade, standard: `${branded.fix} **Coding standard**` }, (t) => inert(withoutComments(t)));
+  const anchors = linkReturned(found, pr.fixedFindings ?? [], [...(llm?.threads ?? []), ...(opinion?.threads ?? [])]);
   // Read before posting: a finding that is an open thread's again posts nothing new, and the thread stays.
   // A gate denial or an ERROR reviewed nothing new, so it settles no thread.
   const rulings = llm && verdict !== "ERROR" ? threadRulings(pr.openFindings ?? [], opinion ? [llm, opinion] : [llm]) : [];
-  const plan = planThreads(reviewThreads(pr.repo, pr.number, repoRoot), anchors, rulings, pr.headSha, me);
+  const threads = reviewThreads(pr.repo, pr.number, repoRoot);
+  const plan = planThreads(threads, anchors, rulings, pr.headSha, me);
   const { retire } = plan;
+
+  tally = findingsLine(threads, plan, me);
   const check = checkFor(verdict, body, plan.open, policy.author_can_accept);
   const posted = postVerdict(pr, verdict, fitBody(pr, verdict, body, llm, opinion, gated.gates), post, plan.post);
   // Terminal sweep: an older run's approval can land after this run's startup sweep. Dismiss every
@@ -918,8 +942,6 @@ if (opts.post) {
     await notify(process.env.SHEPHERD_NOTIFY_WEBHOOK, { event: "gate.verdict", repo: pr.repo, pr: pr.number, url, title: pr.title, head_sha: pr.headSha, verdict, held: gateVerdict === "DENIED", reason: scrub(body) }, notifyOn(setting("notify_on")));
   } else if (opts.settle) rmSync(opts.settle, { force: true }); // a newer run or head owns the check
 }
-
-const measurements = reviewMeasurements([llm, opinion, advisory].flatMap((r) => r ? [r.run] : []), verdict === "ERROR");
 
 await endReviewSpan(
   reviewAttributes(pr, verdict, {
@@ -1095,6 +1117,7 @@ function markers(pr: PR, verdict: Verdict): string[] {
     // A delta review records the parent's head as its base, so retention never keeps it on the whole PR's diff.
     reviewedMarker(pr.headSha, pr.stack?.parentHead ?? pr.baseSha),
     ...(verdict === "APPROVED" && policy.stories && stories?.status !== "ok" ? [EVIDENCE_UNSEEN_MARKER] : []),
+    ...(measurements["gate.cost_complete"] ? [costMarker(measurements["gate.cost_usd"] ?? 0)] : []),
   ];
 }
 
@@ -1122,13 +1145,15 @@ function renderBody(pr: PR, verdict: Verdict, reasoning: string, llm: Reviewed |
 
   if (verdict === "APPROVED" && llm?.safe_because) parts.push("", `**Safe because:** ${inert(llm.safe_because.fact)} (${llm.safe_because.evidence})`);
 
+  if (tally) parts.push("", tally);
+
   if (history.length) parts.push("", "**Earlier rounds:**", ...history.map((r) => `- ${branded[r.verdict]} \`${r.head.slice(0, 7)}\` ${r.why}`));
 
   if (llm?.issues.length) parts.push(...fold(`<strong>Issues:</strong> ${llm.issues.length}`, llm.issues.map((i, n) => `${n + 1}. ${inert(i)}`), true)); // numbered, so a reply can name "issue 2"
 
   if (llm?.standards.length) parts.push(...fold(`<strong>Coding standards:</strong> ${llm.standards.length} to fix, not blocking`, llm.standards.map((s) => `- ${inert(s.finding)}`), verdict === "APPROVED"));
 
-  if (llm?.waived.length) parts.push(...fold(`<strong>Not blocking, by \`REVIEW.md\`:</strong> ${llm.waived.length}`, llm.waived.map((w) => `- ${inert(w.finding)} (\`${inert(w.source)}\`)`), true));
+  if (llm?.waived.length) parts.push(...fold(`<strong>Not blocking, by \`REVIEW.md\`:</strong> ${llm.waived.length}`, llm.waived.map((w) => `- ${inert(w.finding)} (\`${inert(w.source)}\`: "${inert(oneLine(w.rule, 300))}")`), true));
 
   if (llm?.notes.length) parts.push(...fold(`<strong>Notes:</strong> ${llm.notes.length} not blocking`, llm.notes.map((i) => `- ${inert(i)}`)));
 
@@ -1262,6 +1287,9 @@ async function fixPR(number: number): Promise<void> {
   if (!findings.length) return done("", "No finding of shepherd's is open here, so there was nothing to fix. Threads a person wrote in are left to people.");
 
   console.error(summary);
+  const house = readHouseRules(repoRoot, ref, target.files.map((x) => x.filename));
+
+  if (house.unread.length) return done("", `${unreadRules(house.unread)} Nothing was fixed without them.`);
   const dir = mkdtempSync(path.join(tmpdir(), "gate-fix-"));
 
   addWorktree(repoRoot, dir, target.headSha);
@@ -1271,7 +1299,7 @@ async function fixPR(number: number): Promise<void> {
       checkout: dir,
       findings,
       diff: target.diff,
-      houseRules: houseRulesPrompt(readHouseRules(repoRoot, ref, target.files.map((x) => x.filename)).rules),
+      houseRules: houseRulesPrompt(house.rules),
       refuse: (p) => {
         if (theirs.has(p)) return "an open thread there has a person in it";
 
@@ -1291,6 +1319,42 @@ async function fixPR(number: number): Promise<void> {
   } finally {
     git("worktree", "remove", "--force", dir);
   }
+}
+
+/** `shepherd gate replay`: the gates over pull requests that already merged. It calls no model and writes nothing to GitHub. */
+function replay(last: number): void {
+  if (!Number.isInteger(last) || last < 1 || last > 100) {
+    console.error(`shepherd gate: --last takes a whole number from 1 to 100\n${USAGE}`);
+    process.exit(2);
+  }
+
+  const repo = repoSlug(repoRoot);
+  const merged = mergedPRs(last, repo, repoRoot);
+
+  if (!merged.length) return console.log("No merged pull request to replay.");
+  const rows: Replayed[] = [];
+  let policy: Policy | null = null;
+
+  for (const { number, title } of merged) {
+    console.error(`reading #${number}`);
+    let pr: PR;
+
+    try {
+      pr = fetchPR(number, repoRoot);
+      // The base branch may be gone, so only the head and the default branch are fetched.
+      git(...GH_CREDENTIALS, "fetch", "-q", "origin", `refs/pull/${number}/head`, `+refs/heads/${pr.defaultBranch}:refs/remotes/origin/${pr.defaultBranch}`);
+    } catch (e) {
+      console.error(`  left out, GitHub could not serve it: ${e instanceof Error ? e.message.split("\n")[0] : e}`);
+      continue;
+    }
+
+    const ref = `origin/${pr.defaultBranch}`;
+
+    policy ??= trustedPolicy(ref).policy;
+    rows.push({ number, title, failed: gatesFor(pr, policy, ref).gated.gates.filter((g) => !g.passed) });
+  }
+
+  console.log(scrub(replayReport(rows, reverted(merged, repo))));
 }
 
 /** Fetch the PR head, its base and the default branch, so both diff ends and trusted policy are local. */

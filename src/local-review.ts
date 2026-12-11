@@ -115,7 +115,9 @@ export async function localReview(repoRoot: string, o: Options = {}): Promise<LL
     return { ...read.llm, verdict: "ESCALATE", reasoning: "The files changed while the review ran. Review again." };
   }
 
-  if (read.verdict === "APPROVE" && team.unread.length) return { ...read.llm, verdict: "ESCALATE", reasoning: unreadRules(team.unread) };
+  const unread = [...team.unread, ...house.unread];
+
+  if (read.verdict === "APPROVE" && unread.length) return { ...read.llm, verdict: "ESCALATE", reasoning: unreadRules(unread) };
 
   return { ...read.llm, verdict: read.verdict };
 }

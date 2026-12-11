@@ -69,7 +69,9 @@ to all of them.
   the finding was raised on. Changed, moved or reformatted code proves nothing,
   and a finding the reviewer left out, or did not see whole, stays open. A finding near an open shepherd
   thread posts nothing new and the thread stays. A thread anyone else wrote in
-  stays open. Open shepherd threads hold an approval back.
+  stays open. Open shepherd threads hold an approval back. A fixed finding that
+  comes back posts anew with a link to its earlier thread, never reopening it.
+  GitHub's threads are the only record of a finding: keep no second store.
 - **A review shows what merging does.** Merge risk is what merging the head
   as it stands could break: high for data loss, security, money or broken
   callers. A refusal or an escalation reads at least medium.
@@ -82,7 +84,7 @@ to all of them.
   lens, or anything `.shepherd/config.yml` decides. A finding it stops from
   blocking is listed in the review with its rule (`waived`), and `checkWaived`
   turns one back into an issue, and an approval into an escalation, when no
-  `REVIEW.md` the review read governs that file. A rule covers only the findings
+  `REVIEW.md` the review read governs that file or holds the rule it quotes. A rule covers only the findings
   and paths it names. A breach posts as a line comment on any verdict, so triage
   fixes it, and holds the check only as an open thread, unless its rule says it
   blocks; on a stacked PR, whose diff GitHub cannot anchor to, it is listed in
@@ -93,7 +95,8 @@ to all of them.
   review. Relaxing `REVIEW.md` or a file it includes escalates; relaxing any
   other house rule or a linked file refuses, also when `REVIEW.md` includes the
   same file. An approval goes to a person when a lens pack that covers the change
-  did not load or holds no rules.
+  did not load or holds no rules, or a house rule could not be read.
+  `/fix` changes nothing without them.
 - **A base conflict is resolved by a merge, never a rebase,** and only where
   no decision hides in it: nothing under `escalate.paths` or a deferred thread,
   nothing risky, no choice of what the product does. A resolution changes the

@@ -82,6 +82,10 @@ Shepherd reads `.shepherd/config.yml`, house rules and lenses from the default b
 
 A size or include limit left a rule out. `REVIEW.md` and the files it includes share 150,000 bytes, with at most eight included files and 64 Markdown links. Shorten the files or cut includes. See [`REVIEW.md`, as Claude Code Review reads it](/shepherd/integrations/github-actions/#reviewmd-as-claude-code-review-reads-it).
 
+### An approval waits because team rules did not reach the review
+
+The review names each rule pack or house rule it couldn't read from the default branch. Fix the one it names and comment `/review`, or have a person approve.
+
 ### No notification arrives
 
 Check the webhook and `review.notify.on`. By default Shepherd notifies only on refusals, escalations and errors. See [Send pull request state notifications](/shepherd/integrations/notifications/).

@@ -35,13 +35,13 @@ export const VerdictSchema = z.object({
     .default([])
     .describe(`Each place the diff's added lines break a rule in a ${STANDARDS_FILE} the prompt quotes, after its paths to skip and caps. source: the path the rule's heading or include marker gives, exactly. finding: file:line and a short title, the rule quoted, then the fix. A breach listed here never changes the verdict. Empty array if none.`),
   waived: z
-    .array(z.object({ source: z.string(), finding: z.string() }))
+    .array(z.object({ source: z.string(), rule: z.string().default(""), finding: z.string() }))
     .default([])
-    .describe(`Each finding you would have blocked on, had a ${STANDARDS_FILE} rule not said it doesn't block or isn't reported. Never repeat one in issues or notes. source: the path the rule's heading or include marker gives, exactly. finding: file:line, what is wrong, then the rule quoted. Empty array if none.`),
+    .describe(`Each finding you would have blocked on, had a ${STANDARDS_FILE} rule not said it doesn't block or isn't reported. Never repeat one in issues or notes. source: the path the rule's heading or include marker gives, exactly. rule: the sentence that waives it, copied word for word from that file; a finding whose rule is not found there blocks. finding: file:line, then what is wrong. Empty array if none.`),
   threads: z
     .array(z.object({ id: z.string(), status: z.enum(["fixed", "open", "unsure"]), evidence: z.string() }))
     .default([])
-    .describe("One entry for each open finding the prompt lists from earlier reviews, by its id. Read the code the finding was about, wherever it went, and check every concern it names. A line that only changed, moved or was renamed or reformatted fixes nothing. fixed: every concern is gone. open: any part remains. unsure: you could not tell. evidence: file:line, then what settles it, or where the concern sits now. A finding still open that blocks also goes in issues. Empty array if the prompt lists none."),
+    .describe("One entry for each open finding the prompt lists from earlier reviews, by its id. Read the code the finding was about, wherever it went, and check every concern it names. A line that only changed, moved or was renamed or reformatted fixes nothing. fixed: every concern is gone. open: any part remains. unsure: you could not tell. evidence: file:line, then what settles it, or where the concern sits now. A finding still open that blocks also goes in issues. A finding the prompt lists as ruled fixed earlier gets an entry only when this head brings it back: status open, evidence opening at the file:line where it is now, and the finding itself reported like any other. Empty array if none apply."),
   next_steps: z.string().describe("Empty on APPROVE. Otherwise what the author does next: who to ask, which comment to address."),
   change_summary: z.string().describe("What changed, for a teammate who never saw the PR. Own words, never quote the diff. Under 600 chars."),
   safe_because: z
@@ -326,6 +326,9 @@ export const independentReviewers = (pr: PR) =>
 /** The short id an open finding goes by in the prompt and the verdict: a model copies it without slips. */
 export const findingId = (index: number) => `T${index + 1}`;
 
+/** The same for a finding since ruled fixed. */
+export const fixedId = (index: number) => `F${index + 1}`;
+
 export function buildPrompt(input: ReviewInput): string {
   const { pr } = input;
   const line = (s: string) => `  - ${s}`;
@@ -449,6 +452,9 @@ export function buildPrompt(input: ReviewInput): string {
     ...(pr.openFindings?.length
       ? ["Open findings from shepherd's earlier reviews (rule on each in `threads`):", ...pr.openFindings.map((f, i) => line(`${findingId(i)} ${oneLine(f.path, 300)}${f.line === null ? " [the code there changed]" : `:${f.line}`}: ${sanitize(f.body, Infinity)}`)), ""] // whole: a ruling on part of a finding would resolve all of it
       : []),
+    ...(pr.fixedFindings?.length
+      ? ["Findings from shepherd's earlier reviews, since ruled fixed (name one in `threads` only when it is back):", ...pr.fixedFindings.map((f, i) => line(`${fixedId(i)} ${oneLine(f.path, 300)}${f.line === null ? "" : `:${f.line}`}: ${oneLine(f.body, 400)}`)), ""]
+      : []),
     "Discussion comments:",
     ...discussion,
     "",
@@ -510,10 +516,10 @@ export function converged(result: Reached, rounds: number): Reached {
   return { verdict: "ESCALATE", body: `Round ${rounds + 1} on this PR, after ${rounds} refusals: a person should reconsider the approach. ${result.body}` };
 }
 
-/** Names the rule packs no reviewer read, one line each: a parse error's later lines quote the file. */
+/** Names the rule packs and house rules no reviewer read, one line each: a parse error's later lines quote the file. */
 export const unreadRules = (unread: string[]) => `These team rules did not reach the review: ${unread.map((u) => oneLine(u.split("\n")[0]!, 300)).join("; ")}.`;
 
-/** An approval reached without every configured rule pack goes to a person. */
+/** An approval reached without every configured rule pack and house rule goes to a person. */
 export function heldForRules(result: Reached, unread: string[]): Reached {
   if (result.verdict !== "APPROVED" || !unread.length) return result;
 
@@ -592,13 +598,13 @@ export async function review(backend: Backend, input: ReviewInput, guidance: str
 
   const reviewed = backend === "claude" ? viaClaudeCode(system, prompt, repoRoot, verbose) : backend === "codex" ? viaCodex(system, prompt, repoRoot, verbose) : await viaModel(backend === "api" ? setting("model") : backend, system, prompt, repoRoot, input, verbose);
 
-  return { ...reviewed, reasoning: unescaped(reviewed.reasoning), issues: reviewed.issues.map(unescaped), notes: reviewed.notes.map(unescaped), standards: reviewed.standards.map((s) => ({ ...s, finding: unescaped(s.finding) })), waived: reviewed.waived.map((w) => ({ ...w, finding: unescaped(w.finding) })), next_steps: unescaped(reviewed.next_steps) };
+  return { ...reviewed, reasoning: unescaped(reviewed.reasoning), issues: reviewed.issues.map(unescaped), notes: reviewed.notes.map(unescaped), standards: reviewed.standards.map((s) => ({ ...s, finding: unescaped(s.finding) })), waived: reviewed.waived.map((w) => ({ ...w, rule: unescaped(w.rule), finding: unescaped(w.finding) })), next_steps: unescaped(reviewed.next_steps) };
 }
 
 /** A verdict with its issues and notes sharing `max` characters and the other fields capped. The evidence bundle keeps them whole. */
 export function shortened<T extends LLMVerdict>(llm: T, max: number): T {
   const cap = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}… (cut to fit; the evidence bundle has it whole)` : s);
-  const each = Math.floor(max / Math.max(1, llm.issues.length + llm.notes.length + llm.standards.length + llm.waived.length));
+  const each = Math.floor(max / Math.max(1, llm.issues.length + llm.notes.length + llm.standards.length + llm.waived.length * 2));
 
   return {
     ...llm,
@@ -609,7 +615,7 @@ export function shortened<T extends LLMVerdict>(llm: T, max: number): T {
     issues: llm.issues.map((i) => cap(i, each)),
     notes: llm.notes.map((n) => cap(n, each)),
     standards: llm.standards.map((s) => ({ ...s, finding: cap(s.finding, each) })),
-    waived: llm.waived.map((w) => ({ ...w, finding: cap(w.finding, each) })),
+    waived: llm.waived.map((w) => ({ ...w, rule: cap(w.rule, each), finding: cap(w.finding, each) })),
   };
 }
 
