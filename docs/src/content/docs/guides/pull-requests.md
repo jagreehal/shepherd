@@ -47,6 +47,15 @@ Shepherd posts each finding that has a line as an inline comment on that line, s
 - **`❌ Blocks approval`**: the finding behind a refusal. Fix it before you merge.
 - **`🙋 Needs a person`**: the finding behind an escalation. Someone who can push decides.
 
+The comment ends with a brief for whoever fixes it, you or an agent. Shepherd leaves out a line it has nothing to say for:
+
+- **Also at**: other places in the change with the same mistake and the same fix
+- **Done when**: what must be true once it's fixed
+- **Keep**: code the obvious fix would break, and what it relies on
+- **Test**: the input and expected result of a test that fails now and passes after the fix
+
+`/fix`, triage and the next review read the brief from the comment. They check each line against the code first.
+
 Shepherd also posts each `REVIEW.md` breach as an inline comment, on any verdict, so you or your agent can fix it. Its open thread holds the status at `failure` until someone fixes or resolves it. On a stacked pull request, GitHub can't anchor these comments, so Shepherd lists the breaches in the review only.
 
 ## Respond to findings

@@ -561,6 +561,44 @@ describe("swarm review: titled findings, inline comments and walkthrough", () =>
     expect(moved.map((c) => c.line)).toEqual([9]);
     expect(renderReview({ ...RICH, findings: [{ ...BUG, line: 40 }] }, BRANDING.emoji, HEADER).comments).toHaveLength(1); // no file to check against
   });
+
+  test("a finding's brief reads the same in its comment and in the agent's prompt", () => {
+    const briefed = { ...BUG, also_at: ["src/b.ts:9"], outcome: "It returns\nthe first word.", keep: null, test: "firstName('Ada L') is Ada" };
+    const lines = "**Also at:** src/b.ts:9\n**Done when:** It returns the first word.\n**Test:** firstName('Ada L') is Ada";
+
+    expect(renderReview({ ...RICH, findings: [briefed] }, BRANDING.emoji, HEADER).comments[0]!.body.split(lines)).toHaveLength(3); // for people, and in the agent's prompt
+
+    const [findings, prompt] = renderSummary({ ...RICH, findings: [briefed] }, BRANDING.emoji, HEADER).split("Fix with an agent:");
+
+    expect(findings).toContain(lines); // with no thread of its own, the summary is where a person reads it
+    expect(prompt).toContain(lines);
+  });
+
+  test("the summary shortens a finding to its link only when that thread describes it", () => {
+    const url = "https://github.com/o/r/pull/1#discussion_r1";
+    const first = { ...BUG, outcome: "The first outcome." };
+    const second = { ...BUG, severity: "MEDIUM" as const, title: "Second", body: "The second body.", outcome: "The second outcome." };
+    const [comment] = renderReview({ ...RICH, findings: [first, second] }, BRANDING.emoji, HEADER).comments;
+    const ids = /shepherd-finding:([0-9a-f ]+) /.exec(comment!.body)![1]!.split(" ");
+
+    const listed = (findings: SummaryInput["findings"], open = [{ url, ids }]) =>
+      renderSummary({ ...RICH, findings }, BRANDING.emoji, HEADER, undefined, undefined, undefined, undefined, open).split("Fix with an agent:")[0];
+
+    expect(comment!.body).toContain("The first outcome.");
+    expect(comment!.body).not.toContain("The second body."); // it only names the second
+
+    const both = listed([first, second]);
+
+    expect(both).not.toContain("The first outcome.");
+    expect(both).toContain("The second body.");
+    expect(both).toContain("**Done when:** The second outcome.");
+
+    // A later round, with the first fixed: the thread still describes only the first.
+    expect(listed([second])).toContain("The second outcome.");
+    expect(listed([{ ...second, title: "Second, reworded", url }])).toContain("The second outcome.");
+    // Nothing says what the thread holds.
+    expect(listed([{ ...first, url }], [])).toContain("The first outcome.");
+  });
 });
 
 describe("a finding on a removed line", () => {

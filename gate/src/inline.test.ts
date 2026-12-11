@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { inert, VerdictSchema } from "./reviewer.ts";
+import { inert, VerdictSchema, withBriefs } from "./reviewer.ts";
 import { anchoredIssues, checkWaived, commentableLines, inlineBody, issueAnchor, lineComments, reviewFileStandards } from "./inline.ts";
 
 const diff = [
@@ -130,7 +130,7 @@ test("a waived finding needs a REVIEW.md rule that governs its file; any other b
   const rule = (file: string, includes: string[] = []) => ({ file, text, linked: false, includes });
   const rules = [rule("REVIEW.md", ["review-security.md", ".claude/skills/api/SKILL.md"]), rule("ui/REVIEW.md"), rule("AGENTS.md")];
 
-  const check = (source: string, finding: string, verdict: "APPROVE" | "REFUSE" = "APPROVE", quote = "“don't block on scripts/: they run once”") => checkWaived({ verdict, llm: VerdictSchema.parse({ verdict, reasoning: "Fine.", risk: "low", issues: [], waived: [{ source, rule: quote, finding }], next_steps: "", change_summary: "" }) }, rules);
+  const check = (source: string, finding: string, verdict: "APPROVE" | "REFUSE" = "APPROVE", quote = "“don't block on scripts/: they run once”") => checkWaived({ verdict, llm: withBriefs(VerdictSchema.parse({ verdict, reasoning: "Fine.", risk: "low", issues: [], waived: [{ source, rule: quote, finding }], next_steps: "", change_summary: "" })) }, rules);
 
   for (const [source, finding] of [["REVIEW.md", "scripts/a.ts:3 empty input."], ["review-security.md", "src/a.ts:3 x."], ["ui/REVIEW.md", "ui/a.ts:3 x."], ["REVIEW.md", "No description."]] as const) {
     const kept = check(source, finding);

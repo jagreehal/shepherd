@@ -230,5 +230,5 @@ test("the record swarm's local mode documents is the one finish parses", () => {
   const swarm = readFileSync(path.join(import.meta.dir, "..", "skills", "swarm", "SKILL.md"), "utf8");
   const record = [...swarm.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1] ?? "").find((b) => b.includes('"candidates"'));
 
-  expect(ReviewRecord.safeParse(JSON.parse(record ?? "{}")).success).toBe(true);
+  expect(ReviewRecord.parse(JSON.parse(record ?? "{}")).findings[0]).toMatchObject({ also_at: ["src/search.ts:9"], outcome: expect.any(String), keep: [expect.any(String)], test: expect.any(String) });
 });

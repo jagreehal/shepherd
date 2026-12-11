@@ -336,6 +336,12 @@ unsure and the comment predates the last push, skip rather than act.
   it) or delete most of what the PR adds, defer them all, together, with that
   reason. Many small fixes must not make a decision that one thread left to
   the author.
+- **Work from the brief.** A finding can carry one: `Also at` (`also_at` in the
+  local record), `Done when` (`outcome`), `Keep` (`keep`) and `Test` (`test`).
+  Check each line against the code before you use it. The fix is done when every
+  place that holds is fixed, the outcome is true, what `Keep` names still works
+  and the `Test` case passes. Resolve the thread on that, never on its first
+  place alone.
 - **Only what the finding proves.** Fix exactly what the thread shows is
   wrong. Do not add validation, limits, or lists the thread did not name, and
   never invent domain data (reserved words, allowed values, size limits): cite

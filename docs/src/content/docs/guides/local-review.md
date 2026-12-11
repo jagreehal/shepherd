@@ -103,6 +103,7 @@ Local mode never reports a change as merge-ready. Merge readiness belongs to the
 - **Change**: the same change `shepherd local change` captures. `--base HEAD` reviews only uncommitted work.
 - **Rules**: the root `REVIEW.md`, each subdirectory `REVIEW.md` above a changed file, and the team rule packs the review in GitHub Actions applies to those files: `review.rules`, and your lenses through `rules_from`. Shepherd reads them as committed at `HEAD`, so commit a new rule to apply it.
 - **Pinned packs**: Shepherd fetches a `github:owner/repo/path@<sha>` pack through `gh`, so log `gh` in to an account that can read it. If a pack doesn't load or has no rules, Shepherd names it and holds back the approval.
+- **Findings**: each prints with the same [brief](/shepherd/guides/pull-requests/#inline-comments) a pull request comment carries, so you can hand it to your agent.
 - **Severity**: a broken `refuse` or `escalate` rule prints as a finding with its rule id. A broken `note` rule prints marked `(not blocking)` and leaves the exit code alone.
 - **Model**: `SHEPHERD_MODEL`, else the model in the default branch's `.shepherd/config.yml`, with that provider's key. The reviewer's other settings, such as `guard` and `pricing`, come from the same file.
 - **What the model sees**: the diff, the names of files that call or test the code you changed, and any file in the repository that `.gitignore` doesn't exclude. If the diff adds a credential, Shepherd reports it and calls no model.
