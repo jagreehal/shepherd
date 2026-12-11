@@ -81,6 +81,7 @@ None of this is needed for a first run.
 | Review React, Next.js, Node, Go, Rust, Java, .NET or Python code, or import any skill as a lens | [Stack packs](docs/src/content/docs/configuration/stacks.md) |
 | Use with pstack, or any plugin's skills as lenses | [pstack](docs/src/content/docs/integrations/pstack.md) |
 | Select models by role | [Model routing](docs/src/content/docs/configuration/models.md) |
+| See one PR go from review to merge | [Worked example](docs/src/content/docs/guides/worked-example.md) |
 | Review every PR in CI | [GitHub Actions](docs/src/content/docs/integrations/github-actions.md): `shepherd workflows --model <provider/model>` writes `shepherd.yml` |
 | Pick a model and its key | [Environment](docs/src/content/docs/reference/environment.md): `SHEPHERD_MODEL=provider/model` and the provider's own key |
 | Get told when a PR needs you | [Notifications](docs/src/content/docs/integrations/notifications.md) |

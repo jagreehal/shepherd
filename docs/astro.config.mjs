@@ -68,6 +68,10 @@ export default defineConfig({
         "slug": "guides/pull-requests"
       },
       {
+        "label": "Follow a pull request from review to merge",
+        "slug": "guides/worked-example"
+      },
+      {
         "label": "Review before opening a pull request",
         "slug": "guides/local-review"
       },

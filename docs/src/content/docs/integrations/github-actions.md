@@ -231,7 +231,7 @@ Any workflow in the repository can set a commit status, so someone who can push 
 
 ## Fix findings from a comment
 
-With the fix workflow installed, someone who can push comments `/fix` on a pull request, and Shepherd fixes its own open findings there in one commit. It never starts by itself.
+With the fix workflow installed, someone who can push comments `/fix` on a pull request, and Shepherd fixes its own open findings there in one commit. It never starts by itself. [Follow a pull request from review to merge](/shepherd/guides/worked-example/) shows a real one.
 
 To set it up:
 
