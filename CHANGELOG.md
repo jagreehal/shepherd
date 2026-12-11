@@ -1,5 +1,11 @@
 # @jagreehal/shepherd
 
+## 0.29.0
+
+### Minor Changes
+
+- 94104ee: - Shepherd keeps its approval, with no model call, when a push leaves your pull request's diff and the review rules unchanged, such as a merge of `main`. Run `shepherd workflows --upgrade` to turn it on.
+
 ## 0.28.0
 
 ### Minor Changes
