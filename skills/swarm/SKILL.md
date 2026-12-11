@@ -525,9 +525,9 @@ new side of the diff, or the old side for a `LEFT` finding.
   makes it **convergent**; note every lens that found it.
 - **Flag the class.** When a finding above NIT is a pattern that can repeat,
   search the lines this PR added for it. A further hit joins the finding when
-  the worked example holds there too: list its `file:line` in the body and word the fix to cover them all, so one
-  round closes the class. Places that need different fixes stay separate
-  findings.
+  the worked example holds there too: list its `file:line` in `also_at` and word
+  the outcome to cover them all, so one round closes the class. Places that need
+  different fixes stay separate findings.
 - **Conflicts with open threads.** A finding whose fix would keep or bring
   back a problem an open thread names (from any reviewer) says so in its body
   and names that thread: the author sees both before choosing.
@@ -633,8 +633,15 @@ Keep the thread count proportional to the change: one thread per issue.
 Each finding carries a `title`: a claim a reader can check, such as
 "`firstName` returns the second word", and `evidence`: the input, the expected
 result and the actual one, from the verifier. Its `body` says why it matters
-and the fix. A claim about what the code does at runtime with no input, or no
-wrong result on one, is a suspicion: MEDIUM at most. A `checks/*` finding already
+and the fix. Every finding above NIT also carries the brief its fixer works
+from: `also_at`, each other `file:line` the same fix covers; `outcome`, one
+sentence giving the correct behaviour once it is fixed, never the current one;
+`keep`, the `file:line` of code you read that the obvious fix would break, and
+what it relies on; and `test`, the input and expected result of a test that
+fails now, never a working exploit. Decide and grade the finding first: a part
+you can't state is left out, and never lowers the grade. A claim about what the
+code does at runtime with no input, or no wrong result on one, is a suspicion:
+MEDIUM at most. A `checks/*` finding already
 carries its evidence (the failing check, the gate's refusal, the matched
 credential shape) and keeps the grade Step 2 gives it. Give a `suggestion`
 (the replacement lines, no fence) only when the fix replaces exactly the lines
@@ -721,7 +728,8 @@ holds `checks`, `router`, and `verify`, each `ok`, `failed`, or `skipped` with
 a reason. `lenses` lists the router and every delegation with the scope it
 received: `"full"`, or paths and `path:start-end` ranges. `candidates` lists
 each check finding the router weighed, `raised` (a finding carries it) or
-`dropped` with the reason. `findings` lists what survived verification.
+`dropped` with the reason. `findings` lists what survived verification, each
+with the same brief a posted finding carries.
 
 ```json
 {
@@ -729,7 +737,7 @@ each check finding the router weighed, `raised` (a finding carries it) or
   "stages": [{"stage": "checks", "status": "ok"}, {"stage": "router", "status": "ok"}, {"stage": "verify", "status": "skipped", "reason": "no findings above NIT"}],
   "lenses": [{"lens": "router", "status": "ok", "scope": "full"}, {"lens": "security", "status": "ok", "scope": ["src/search.ts:1-8"]}],
   "candidates": [{"source": "checks/tsc", "file": "src/search.ts", "line": 5, "status": "raised"}],
-  "findings": [{"file": "src/search.ts", "line": 5, "severity": "MEDIUM", "lens": "checks/tsc", "body": "A string is assigned to a number under @ts-ignore. Remove the suppression and fix the type."}]
+  "findings": [{"file": "src/search.ts", "line": 5, "severity": "MEDIUM", "lens": "checks/tsc", "body": "A string is assigned to a number under @ts-ignore. Remove the suppression and fix the type.", "also_at": ["src/search.ts:9"], "outcome": "`limit` is a number on every path, with no suppression.", "keep": ["src/list.ts:12 passes no limit and expects 20 rows"], "test": "search('a', '5') is a type error"}]
 }
 ```
 

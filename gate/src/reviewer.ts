@@ -1,5 +1,6 @@
 // The LLM reviewer: a model with read/grep/glob over the checkout, returning a structured verdict.
 import { z } from "zod";
+import { Brief, briefLines, listItem } from "./brief.ts";
 import { setting } from "./config.ts";
 import { CLI_CONTROL, CLI_OUTPUT, CLI_ROOT, isolatedCli, type EgressDecisions } from "./isolated-cli.ts";
 import { isAutomatedComment, type PR, type Verdict } from "./github.ts";
@@ -41,7 +42,7 @@ export const VerdictSchema = z.object({
   threads: z
     .array(z.object({ id: z.string(), status: z.enum(["fixed", "open", "unsure"]), evidence: z.string() }))
     .default([])
-    .describe("One entry for each open finding the prompt lists from earlier reviews, by its id. Read the code the finding was about, wherever it went, and check every concern it names. A line that only changed, moved or was renamed or reformatted fixes nothing. fixed: every concern is gone. open: any part remains. unsure: you could not tell. evidence: file:line, then what settles it, or where the concern sits now. A finding still open that blocks also goes in issues. A finding the prompt lists as ruled fixed earlier gets an entry only when this head brings it back: status open, evidence opening at the file:line where it is now, and the finding itself reported like any other. Empty array if none apply."),
+    .describe("One entry for each open finding the prompt lists from earlier reviews, by its id. Read the code the finding was about, wherever it went, and check every concern it names, its 'Also at' places and 'Done when' result included. A line that only changed, moved or was renamed or reformatted fixes nothing. fixed: every concern is gone. open: any part remains. unsure: you could not tell. evidence: file:line, then what settles it, or where the concern sits now. A finding still open that blocks also goes in issues. A finding the prompt lists as ruled fixed earlier gets an entry only when this head brings it back: status open, evidence opening at the file:line where it is now, and the finding itself reported like any other. Empty array if none apply."),
   next_steps: z.string().describe("Empty on APPROVE. Otherwise what the author does next: who to ask, which comment to address."),
   change_summary: z.string().describe("What changed, for a teammate who never saw the PR. Own words, never quote the diff. Under 600 chars."),
   safe_because: z
@@ -52,9 +53,26 @@ export const VerdictSchema = z.object({
     .nullable()
     .default(null)
     .describe("On APPROVE: the fact the approval rests on and how far you checked it. Null otherwise."),
+  briefs: z
+    .array(z.object({ issue: z.number().int().describe("The issue's place in issues, from 1."), ...Brief.shape }))
+    .default([])
+    .catch([]) // a malformed brief costs the brief, never the review
+    .describe("Written last, one for each entry in issues: what whoever fixes it works from. It never changes an issue or the verdict. Leave a part you can't state empty. Empty array if there are no issues."),
 });
 
-export type LLMVerdict = z.infer<typeof VerdictSchema>;
+type ModelVerdict = z.infer<typeof VerdictSchema>;
+
+/** A verdict as the rest of shepherd reads it: each issue is the text that posts, its brief included. */
+export type LLMVerdict = Omit<ModelVerdict, "briefs">;
+
+export const withBriefs = ({ briefs, ...v }: ModelVerdict): LLMVerdict => ({
+  ...v,
+  issues: v.issues.map((issue, n) => {
+    const brief = briefs.find((b) => b.issue === n + 1);
+
+    return [unescaped(issue), ...(brief ? [briefLines(brief).join("\n")] : [])].filter(Boolean).join("\n\n");
+  }),
+});
 
 type JsonField = { type?: string; enum?: string[]; items?: JsonField; properties?: Record<string, JsonField>; anyOf?: JsonField[]; description?: string };
 
@@ -673,7 +691,7 @@ export const parseVerdict = (raw: string): LLMVerdict => {
   for (const candidate of jsonObjects(raw)) {
     const parsed = VerdictSchema.safeParse(candidate);
 
-    if (parsed.success) found.push(parsed.data);
+    if (parsed.success) found.push(withBriefs(parsed.data));
     else offSchema ??= parsed.error.message;
   }
 
@@ -692,7 +710,7 @@ export const parseVerdict = (raw: string): LLMVerdict => {
  * they cannot approve.
  */
 export function withAdvice(denial: string, advice: LLMVerdict): string {
-  const findings = [...advice.issues.map((i) => `- ${i}`), ...advice.notes.map((n) => `- ${n} (not blocking)`), ...advice.waived.map((w) => `- ${w.finding} (not blocking, by \`${w.source}\`)`)];
+  const findings = [...advice.issues.map((i) => listItem("-", i)), ...advice.notes.map((n) => `- ${n} (not blocking)`), ...advice.waived.map((w) => `- ${w.finding} (not blocking, by \`${w.source}\`)`)];
 
   return [denial, "", `**Advisory review (cannot approve)**: the model read the change anyway and said ${advice.verdict}.`, "", advice.reasoning, ...(findings.length ? ["", ...findings] : [])].join("\n");
 }
@@ -711,7 +729,7 @@ const verdictJsonSchema = () => {
   return JSON.stringify(schema);
 };
 
-const ClaudeResult = z.object({ is_error: z.boolean(), subtype: z.string(), result: z.string().optional(), structured_output: VerdictSchema.optional() });
+const ClaudeResult = z.object({ is_error: z.boolean(), subtype: z.string(), result: z.string().optional(), structured_output: VerdictSchema.transform(withBriefs).optional() });
 
 /**
  * Claude Code headless. The checkout is PR-authored, so nothing from it is loaded as configuration:
@@ -807,5 +825,5 @@ async function viaModel(modelId: string, system: string, prompt: string, repoRoo
 
   if (result.refused) return { verdict: "ESCALATE", reasoning: "Model declined to review.", risk: "high", issues: [], notes: [], standards: [], waived: [], threads: [], next_steps: "Human review.", change_summary: "", safe_because: null, run: result.run, unread: result.unread };
 
-  return { ...(result.output ?? parseVerdict(result.text)), run: result.run, unread: result.unread };
+  return { ...(result.output ? withBriefs(result.output) : parseVerdict(result.text)), run: result.run, unread: result.unread };
 }

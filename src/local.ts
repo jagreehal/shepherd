@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { Brief } from "../gate/src/brief.ts";
 import { gitSafe } from "../gate/src/git-safe.ts";
 import { callTimeout, TimedOut } from "../gate/src/github.ts";
 
@@ -270,7 +271,7 @@ export const ReviewRecord = z.object({
   stages: z.array(z.object({ stage: z.string(), status: Status, reason: z.string().optional() })),
   lenses: z.array(z.object({ lens: z.string(), status: Status, scope: z.union([z.literal("full"), z.array(z.string())]) })),
   candidates: z.array(z.object({ source: z.string(), file: z.string(), line: z.number().int(), status: z.enum(["raised", "dropped"]), reason: z.string().optional() })).default([]),
-  findings: z.array(z.object({ file: z.string(), line: z.union([z.number().int().positive(), z.literal("general")]), severity: Severity, lens: z.string(), body: z.string().min(1) })),
+  findings: z.array(z.object({ file: z.string(), line: z.union([z.number().int().positive(), z.literal("general")]), severity: Severity, lens: z.string(), body: z.string().min(1), ...Brief.partial().shape })),
 });
 
 export type ReviewRecord = z.infer<typeof ReviewRecord>;

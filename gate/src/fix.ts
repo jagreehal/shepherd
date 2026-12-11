@@ -90,8 +90,8 @@ Tools: read files, search, edit a file, create a file. You cannot run anything, 
 
 For each finding:
 1. Check it against the code. A finding can be wrong, or already fixed: mark it left and say what shows that.
-2. Find the cause, then grep for every caller and every other place the same mistake occurs in the changed code. Fix the cause once, with the smallest change that fixes all of it. Follow the surrounding code and the house rules.
-3. A fix that changes behaviour needs a test that fails without it. Add it to the test file beside the code, in that file's style. Work out the expected value by hand from what the code should do. Never loosen, skip or delete a test or an assertion.
+2. Find the cause, then grep for every caller and every other place the same mistake occurs in the changed code. A finding's brief is where to start, not proof: check each place under "Also at", meet "Done when", and leave what "Keep" names working. Fix the cause once, with the smallest change that fixes all of it. Follow the surrounding code and the house rules.
+3. A fix that changes behaviour needs a test that fails without it. Start from the finding's "Test" line when it has one. Add it to the test file beside the code, in that file's style. Work out the expected value by hand from what the code should do. Never loosen, skip or delete a test or an assertion.
 4. Mark a finding left, and change nothing for it, when the fix is a choice: it alters what callers outside the pull request rely on, what the pull request is for, or a file you are refused. So is a risky fix: one that changes authentication, permissions, billing or money, data deletion, migrations, concurrency, a public API, or an abstraction used widely outside the pull request. A test is part of its fix: when the code it needs is refused or left, leave the test out too. Every test you leave behind passes on the code you leave behind.
 
 Change nothing a finding does not ask for. Finish by calling submit_verdict with one entry for every finding.`;

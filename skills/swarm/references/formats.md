@@ -59,7 +59,7 @@ Never write the summary's Markdown yourself. Write the round as JSON and let
   "verdict": "blocked|changes|nits|good",
   "why": "<one or two sentences: is it safe to merge, and what must change first>",
   "confidence": 4,
-  "findings": [{"file": "src/a.ts", "line": 3, "side": "RIGHT", "severity": "HIGH", "lens": "correctness/data", "title": "<a claim the reader can check>", "body": "<why it matters, the fix>", "evidence": {"input": "<what triggers it>", "expected": "<what should happen>", "actual": "<what happens>"}, "verified": "<what the verifier quoted>", "suggestion": "<replacement lines, only when the fix replaces exactly line 3>", "url": "<its inline thread>", "inline": true, "convergent": false, "checked": [{"command": "rg -n 'firstName' src", "result": "<the line that settled it>"}], "docs": [{"url": "<https URL you are certain of>", "title": "<page title>"}], "reintroduces": "<a resolved thread whose fix this undoes>"}],
+  "findings": [{"file": "src/a.ts", "line": 3, "side": "RIGHT", "severity": "HIGH", "lens": "correctness/data", "title": "<a claim the reader can check>", "body": "<why it matters, the fix>", "evidence": {"input": "<what triggers it>", "expected": "<what should happen>", "actual": "<what happens>"}, "also_at": ["src/b.ts:9"], "outcome": "<what must be true once fixed>", "keep": ["<what the fix must not break>"], "test": "<input and expected result of a test that fails now>", "verified": "<what the verifier quoted>", "suggestion": "<replacement lines, only when the fix replaces exactly line 3>", "url": "<its inline thread>", "inline": true, "convergent": false, "checked": [{"command": "rg -n 'firstName' src", "result": "<the line that settled it>"}], "docs": [{"url": "<https URL you are certain of>", "title": "<page title>"}], "reintroduces": "<a resolved thread whose fix this undoes>"}],
   "pre_merge": [{"check": "Title|Description|Linked issue|Scope|Tests", "status": "pass|warn|fail", "detail": "<one line>"}],
   "walkthrough": ["<what the PR does, one bullet per behaviour, for a reader who never saw it>"],
   "changes": [{"files": ["src/a.ts", "src/a.test.ts"], "summary": "<what changed in these files>"}],
@@ -86,7 +86,9 @@ machine, data moving between modules); leave it empty for a helper function.
 The new fields are optional: a round without them renders as before. A field
 written as `null` reads as absent and takes its default. Write `evidence` as
 the object above; text that labels its parts is read too, as
-`Input: … | Expected: … | Actual: …`. A finding without a `title` takes its body's first sentence, and
+`Input: … | Expected: … | Actual: …`. `also_at`, `outcome`, `keep` and `test` are
+the brief: the inline comment and the agent prompt show them as `Also at`,
+`Done when`, `Keep` and `Test`, the lines a CI review posts too. A finding without a `title` takes its body's first sentence, and
 `line` with `line_end` reads as `"line-line_end"`. `side` is `RIGHT` unless the
 finding is on a line the diff removes: `LEFT`, with `line` its old number. A
 `LEFT` finding posts inline only when `shepherd inline` is given `--diff`.

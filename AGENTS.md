@@ -215,6 +215,10 @@ to all of them.
 - A finding names every place its mistake repeats in the PR's added lines, so
   one round closes the class. Each round costs a commit when an agent is the
   author; garden tracks rounds to pass and how each rule's threads ended.
+- A finding carries its brief in its own comment: `Also at`, `Done when`,
+  `Keep` and `Test`, from the one schema in `gate/src/brief.ts` for CI and local
+  reviews. It says what must be true, not how to write the fix, and whoever
+  fixes it checks each line against the code first.
 - Reviewers (the router, every lens) start no agents and write no files; the
   loop checks the tree is clean after them.
 - GitHub is the record, not the session: swarm dedupes against open threads

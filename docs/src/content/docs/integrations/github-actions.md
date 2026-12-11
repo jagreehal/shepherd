@@ -184,7 +184,7 @@ Merge risk says what merging the head as it stands could break: high for data lo
 Shepherd posts one review per push, always as a COMMENT. A person approves the pull request on GitHub.
 
 - **The heading**: carries the verdict, `✅ shepherd: APPROVED`, `❌ shepherd: REFUSED` or `🙋 shepherd: ESCALATE`, then what changed.
-- **Inline comments**: one per finding, opening with `❌ **Blocks approval** · **<short title>**` or `🙋 **Needs a person**`. The comment sits on its line, so it doesn't repeat the file and line.
+- **Inline comments**: one per finding, opening with `❌ **Blocks approval** · **<short title>**` or `🙋 **Needs a person**`. The comment sits on its line, so it doesn't repeat the file and line. It ends with [a brief](/shepherd/guides/pull-requests/#inline-comments) for whoever fixes it.
 
 Shepherd reviews each head from scratch, and keeps threads steady across pushes:
 
