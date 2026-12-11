@@ -244,7 +244,7 @@ test("second opinion: only on non-trivial approvals; disagreement escalates with
   expect(secondOpinionNeeded({ ...ok("high"), verdict: "REFUSE" }, true)).toBe(false); // already human-bound
   expect(combine("claude", ok("medium"), { backend: "codex", ...ok("low") })).toEqual({ verdict: "APPROVE", llm: ok("medium") });
 
-  const waived = [{ source: "REVIEW.md", finding: "scripts/a.ts:1 empty input." }];
+  const waived = [{ source: "REVIEW.md", rule: "Scripts need no input checks.", finding: "scripts/a.ts:1 empty input." }];
 
   expect(combine("claude", ok("medium"), { backend: "codex", ...ok("low"), waived }).llm.waived).toEqual(waived); // what either reviewer let through is shown
   expect(combine("claude", ok("medium"), { backend: "codex", ...ok("high"), waived })).toMatchObject({ verdict: "ESCALATE", llm: { waived } });

@@ -29,7 +29,7 @@ bunx @jagreehal/shepherd init
 
 `init` picks the model from your key, writes `shepherd.yml` and `shepherd-trigger.yml` in `.github/workflows/`, and `.shepherd/config.yml`. It then creates a GitHub environment named `shepherd` that only the default branch can use, and stores the key there. To choose the model yourself, add `--model provider/model`.
 
-On a private repository, GitHub needs a paid plan to limit an environment to a branch. Without one, `init` stores the key as a repository secret and says so.
+On a private repository, GitHub needs a paid plan to limit an environment to a branch. Without one, `init` doesn't store the key, because any branch's workflow could read it. If you trust everyone who can push, run `shepherd init --allow-repository-secrets` to store it as a repository secret.
 
 For an environment of another name, or a model on Bedrock, use `workflows` instead, and add the key as a secret yourself under the provider's own name:
 
@@ -151,7 +151,7 @@ Where `REVIEW.md` and Shepherd's own guidance disagree on a matter of judgement,
 ```
 
 - **In CI and on your machine**: the review in GitHub Actions, `shepherd local review` and `/swarm` all follow these rules.
-- **Shown in the review**: a finding your rule stops from blocking appears under **Not blocking, by `REVIEW.md`**, with the rule it came from. If the review names a rule that doesn't apply to that file, the finding blocks and a person decides.
+- **Shown in the review**: a finding your rule stops from blocking appears under **Not blocking, by `REVIEW.md`**, with the rule quoted. Shepherd checks that the quote is in your file and that the file applies there. If not, the finding blocks and a person decides.
 - **Read narrowly**: a rule covers only the findings and paths it names. "Don't nitpick tests" doesn't excuse a test that can't fail, and a cap on notes never hides a blocking issue.
 - **Set in `.shepherd/config.yml` instead**: size limits, denied paths, lenses, budget, and who can accept an escalation.
 - **Always on**: the checks for committed credentials and newly skipped tests.

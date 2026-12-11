@@ -38,7 +38,7 @@ export type Gh = (args: string[], input?: string) => { ok: boolean; out: string 
 
 export type Secret = { name: string; value: string | undefined };
 
-export type GithubSetup = { repo: string; secrets: Secret[]; environment?: string | undefined; branch: string };
+export type GithubSetup = { repo: string; secrets: Secret[]; environment?: string | undefined; branch: string; allowRepositorySecrets?: boolean };
 
 /** What setup did on GitHub: one line per step, and what is left for a person. */
 export type SetupOutcome = { lines: string[]; todo: string[] };
@@ -96,8 +96,8 @@ function lockEnvironment(gh: Gh, repo: string, environment: string, branch: stri
 
 /**
  * The repository-side step, safe to repeat and never fatal: the review's environment locked to the default branch, then
- * each secret set there from the environment, sent on stdin and never in arguments. Without an environment a secret goes on the
- * repository. Committing the setup files stays with the user, as any other change does.
+ * each secret set there from the environment, sent on stdin and never in arguments. Where GitHub cannot limit the environment,
+ * any branch could read the secret, so none is set unless `allowRepositorySecrets` says to. Committing the setup files stays with the user, as any other change does.
  */
 export function githubSetup(gh: Gh, s: GithubSetup): SetupOutcome {
   const lines: string[] = [];
@@ -107,6 +107,13 @@ export function githubSetup(gh: Gh, s: GithubSetup): SetupOutcome {
 
   // GitHub did not answer: the key waits for a rerun rather than landing where every branch can read it.
   if (lock === "unreadable") return { lines: [`keys      could not read the "${s.environment}" environment, so no secret was set`], todo: ["run shepherd init again"] };
+
+  if (!s.allowRepositorySecrets && lock !== "locked" && lock !== "guarded") {
+    return {
+      lines: [`keys      ${s.environment ? `GitHub could not limit the "${s.environment}" environment to ${s.branch}: your plan or access may not allow it` : "the workflow names no environment"}, so no secret was set where any branch's workflow could read it`],
+      todo: ["run shepherd init --allow-repository-secrets to store the key anyway, if you trust everyone who can push"],
+    };
+  }
 
   if (lock === "locked") lines.push(`keys      only ${s.branch} can use the "${s.environment}" environment`);
   else if (lock) {

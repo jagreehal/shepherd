@@ -23,8 +23,8 @@ const HOUSE_RULES = [STANDARDS_FILE, "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"
  */
 export type HouseRule = { file: string; text: string; linked: boolean; includes?: string[]; target?: string };
 
-/** The rules, and what REVIEW.md's limits left out, for the review to report. */
-export type HouseRules = { rules: HouseRule[]; skipped: string[] };
+/** The rules, what REVIEW.md's limits left out, and what the default branch has that git could not read: no approval stands without it. */
+export type HouseRules = { rules: HouseRule[]; skipped: string[]; unread: string[] };
 
 /** Every directory from the root down to each changed path, shallowest first, so a nearer file reads later and wins. */
 function ruleDirs(paths: string[]): string[] {
@@ -56,17 +56,21 @@ export function ruleLinks(file: string, text: string): string[] {
  * The house-rule files governing `paths`, root first, then the Markdown files each links to, one level deep. All come
  * from `ref`, the default branch: a PR cannot write the rules it is reviewed against. Each path appears once, copies
  * included, so a PR editing any of them is flagged; the prompt reads a copy once. REVIEW.md reads as Claude Code Review
- * reads it (`review-md.ts`). Empty when `ref` does not exist.
+ * reads it (`review-md.ts`).
  */
 export function readHouseRules(repoRoot: string, ref: string, paths: string[]): HouseRules {
   const safe = gitSafe(repoRoot);
-  const git = (args: string[]) => execFileSync("git", [...safe, "--literal-pathspecs", "-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() });
+  const git = (args: string[]) => execFileSync("git", [...safe, "--literal-pathspecs", "-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout(), maxBuffer: 64 * 1024 * 1024 });
+  const unread: string[] = [];
 
   const read = (file: string): string | null => {
     try {
       return git(["show", `${ref}:${file}`]).trim();
     } catch (e) {
       if (TimedOut.safeParse(e).success) throw e;
+
+      // A link to a file that is not there names no rule; a file that is there and will not read does.
+      if (modes([file]).has(file)) unread.push(`${file} could not be read from ${ref}`);
 
       return null;
     }
@@ -83,7 +87,7 @@ export function readHouseRules(repoRoot: string, ref: string, paths: string[]): 
   } catch (e) {
     if (TimedOut.safeParse(e).success) throw e;
 
-    return { rules: [], skipped: [] };
+    return { rules: [], skipped: [], unread: [`the house rules could not be read from ${ref}`] };
   }
 
   const seenFiles = new Set<string>();
@@ -165,7 +169,7 @@ export function readHouseRules(repoRoot: string, ref: string, paths: string[]): 
       ];
     });
 
-  return { rules, skipped: [...skipped, ...promptRules(rules).omitted] };
+  return { rules, skipped: [...skipped, ...promptRules(rules).omitted], unread };
 }
 
 /**

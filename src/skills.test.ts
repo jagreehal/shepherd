@@ -559,7 +559,7 @@ describe("garden", () => {
     const prs = [1, 2, 3].map((number) => ({
       number, title: "reverted abstraction fix", state: "MERGED",
       threads: [rejectedRule, acceptedRule].map((tag) => ({ tag, severity: "MEDIUM", path: "a.ts", resolved: true, humanReplied: false })),
-      commits: [fix, revert, accepted], status: { state: "success", description: "", updatedAt: "2026-10-07T00:00:00Z" }, rounds: 2, trusted: true,
+      commits: [fix, revert, accepted], status: { state: "success", description: "", updatedAt: "2026-10-07T00:00:00Z" }, rounds: 2, trusted: true, review: null,
     }));
 
     const result = score(prs);
@@ -594,11 +594,12 @@ describe("garden", () => {
   test("reads a shepherd thread's rule and severity, and counts a person's reply, never a bot's or shepherd's own", () => {
     const first = { author: "jag", bot: false, body: `${H}**[convergent: architecture/one-impl-interface + simplicity/yagni]** 🟠 HIGH\n\nInline it.` };
 
-    expect(parseThread("a.ts", false, [first, { author: "review-bot", bot: true, body: "agree" }, { author: "jag", bot: false, body: `${H}fixed` }])).toEqual({
+    expect(parseThread("a.ts", false, [first, { author: "review-bot", bot: true, body: "agree" }, { author: "jag", bot: false, body: `${H}fixed` }], () => true)).toEqual({
       tag: "architecture/one-impl-interface + simplicity/yagni", severity: "HIGH", path: "a.ts", resolved: false, humanReplied: false,
     });
-    expect(parseThread("a.ts", false, [first, { author: "sam", bot: false, body: "No, this interface is for the plugin API." }])?.humanReplied).toBe(true);
-    expect(parseThread("a.ts", true, [{ author: "sam", bot: false, body: "plain human comment" }])).toBeNull();
+    expect(parseThread("a.ts", false, [first, { author: "sam", bot: false, body: "No, this interface is for the plugin API." }], () => true)?.humanReplied).toBe(true);
+    expect(parseThread("a.ts", false, [first, { author: "sam", bot: false, body: `${H}I disagree` }], () => false)?.humanReplied).toBe(true); // anyone can paste the header
+    expect(parseThread("a.ts", true, [{ author: "sam", bot: false, body: "plain human comment" }], () => true)).toBeNull();
   });
 
   test("an incident whose culprit gate approved is an escape; one gate did not approve, or any other issue, is not", () => {
@@ -620,6 +621,24 @@ describe("garden", () => {
     expect(roundsOf(undefined)).toBeNull();
   });
 
+  test("totals the reviews in CI, prices a fixed finding over the PRs whose reviews all had a price, and reads a refusal as the review working", () => {
+    const refused = { state: "failure", description: "changes needed: drops min", updatedAt: "2026-10-03T00:00:00Z" };
+    const review = (fixed: number, costUsd: number | null, over = {}) => ({ rounds: 2, findings: { fixed, closed: 0, argued: 0, open: 1 }, returned: 0, costUsd, ...over });
+    const pr = { title: "t", state: "MERGED", threads: [], commits: [], status: refused, rounds: null, trusted: true };
+
+    const { prs, reviews } = score([
+      { ...pr, number: 1, review: review(2, 0.3) },
+      { ...pr, number: 2, review: review(0, 0.1, { rounds: 1, findings: { fixed: 0, closed: 1, argued: 1, open: 0 } }) },
+      { ...pr, number: 3, state: "OPEN", review: review(5, null, { returned: 1 }) },
+      { ...pr, number: 4, rounds: 1, review: review(0, null, { rounds: 0 }) },
+      { ...pr, number: 5, commits: [parseCommit("1", "fix: clamp\n\nShepherd: fix", "2026-10-01")], review: null },
+    ], 3, Date.parse("2026-10-07T12:00:00Z"));
+
+    expect(prs.map((p) => p.signals)).toEqual([[], ["human_replied"], ["finding_returned"], ["stopped_short"], ["stopped_short"]]);
+    expect(reviews).toEqual({ prs: 4, findings: { fixed: 7, closed: 1, argued: 1, open: 3 }, returned: 1, rounds: { prs: 2, mean: 1.5, oneRound: 0.5 }, cost: { prs: 2, usd: 0.4, perFixedUsd: 0.2 } });
+    expect(score([]).reviews).toMatchObject({ prs: 0, rounds: { mean: null }, cost: { usd: 0, perFixedUsd: null } });
+  });
+
   test("scores only PRs shepherd touched; a reply is a reply, a loop in flight is not dead, and only fixed findings recur", () => {
     const now = Date.parse("2026-10-07T12:00:00Z");
     const thread = (tag: string, path: string, humanReplied = false) => ({ tag, severity: "MEDIUM", path, resolved: true, humanReplied });
@@ -629,13 +648,13 @@ describe("garden", () => {
     const resolvedOnly = { ...parseCommit("5", "chore: tidy\n\nShepherd: simplify"), date: "2026-10-03T00:00:00Z" };
 
     const prs = [
-      { number: 1, title: "a", state: "OPEN", threads: [thread(arch, "x.ts", true)], commits: [fix, parseCommit("2", 'Revert "fix: drop the facade"')], status: { state: "failure", description: "3 threads need you", updatedAt: "2026-10-02T00:00:00Z" }, rounds: 4, trusted: true },
-      { number: 2, title: "b", state: "OPEN", threads: [thread(`${arch} + slop/dead-code`, "y.ts")], commits: [fix], status: null, rounds: 1, trusted: true },
-      { number: 3, title: "c", state: "MERGED", threads: [thread(arch, "z.ts")], commits: [fix], status: { state: "success", description: "", updatedAt: "2026-10-03T00:00:00Z" }, rounds: 1, trusted: true },
-      { number: 4, title: "d", state: "OPEN", threads: [thread(arch, "w.ts"), thread("checks/secrets", "w.ts"), thread("correctness", "w.ts")], commits: [fresh], status: { state: "pending", description: "", updatedAt: "2026-10-07T11:30:00Z" }, rounds: 2, trusted: true },
-      { number: 5, title: "untouched", state: "OPEN", threads: [], commits: [parseCommit("4", "feat: by hand")], status: null, rounds: null, trusted: true },
-      { number: 7, title: "trailer from someone who cannot push", state: "OPEN", threads: [thread(arch, "u.ts")], commits: [fix], status: { state: "success", description: "", updatedAt: "2026-10-03T00:00:00Z" }, rounds: 1, trusted: false },
-      { number: 6, title: "resolved, never fixed", state: "MERGED", threads: [thread(arch, "v.ts")], commits: [resolvedOnly], status: { state: "success", description: "", updatedAt: "2026-10-03T00:00:00Z" }, rounds: 1, trusted: true },
+      { number: 1, title: "a", state: "OPEN", threads: [thread(arch, "x.ts", true)], commits: [fix, parseCommit("2", 'Revert "fix: drop the facade"')], status: { state: "failure", description: "3 threads need you", updatedAt: "2026-10-02T00:00:00Z" }, rounds: 4, trusted: true, review: null },
+      { number: 2, title: "b", state: "OPEN", threads: [thread(`${arch} + slop/dead-code`, "y.ts")], commits: [fix], status: null, rounds: 1, trusted: true, review: null },
+      { number: 3, title: "c", state: "MERGED", threads: [thread(arch, "z.ts")], commits: [fix], status: { state: "success", description: "", updatedAt: "2026-10-03T00:00:00Z" }, rounds: 1, trusted: true, review: null },
+      { number: 4, title: "d", state: "OPEN", threads: [thread(arch, "w.ts"), thread("checks/secrets", "w.ts"), thread("correctness", "w.ts")], commits: [fresh], status: { state: "pending", description: "", updatedAt: "2026-10-07T11:30:00Z" }, rounds: 2, trusted: true, review: null },
+      { number: 5, title: "untouched", state: "OPEN", threads: [], commits: [parseCommit("4", "feat: by hand")], status: null, rounds: null, trusted: true, review: null },
+      { number: 7, title: "trailer from someone who cannot push", state: "OPEN", threads: [thread(arch, "u.ts")], commits: [fix], status: { state: "success", description: "", updatedAt: "2026-10-03T00:00:00Z" }, rounds: 1, trusted: false, review: null },
+      { number: 6, title: "resolved, never fixed", state: "MERGED", threads: [thread(arch, "v.ts")], commits: [resolvedOnly], status: { state: "success", description: "", updatedAt: "2026-10-03T00:00:00Z" }, rounds: 1, trusted: true, review: null },
     ];
 
     const { prs: scored, recurring, rounds, outcomes } = score(prs, 3, now);
@@ -656,6 +675,7 @@ describe("garden", () => {
       { rule: arch, fixed: 3, dismissed: 1, argued: 1, open: 0 },
       { rule: "slop/dead-code", fixed: 1, dismissed: 0, argued: 0, open: 0 },
     ]);
+    expect(scored.map((p) => p.review)).toEqual(scored.map(() => null));
     expect(score([{ ...prs[1]!, threads: [{ ...thread(arch, "y.ts"), resolved: false }] }], 3, now).outcomes).toEqual([{ rule: arch, fixed: 0, dismissed: 0, argued: 0, open: 1 }]);
   });
 });

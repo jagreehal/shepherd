@@ -26,10 +26,14 @@ shepherd garden <owner/repo>...
 
 Garden reads recent pull requests from GitHub, with optional [trace measurements](#add-trace-measurements). It reports on each of these:
 
-- **Trouble signs**: reverted fixes, people replying in a thread, and loops that hit the round cap, stopped short or went quiet.
+- **Trouble signs**: reverted fixes, people replying in a thread, findings that came back after a fix, and loops that hit the round cap, stopped short or went quiet.
 - **Recurring fixes**: the lens rules triage fixed on 3 or more pull requests. Garden counts them from triage's `Shepherd-Fixes` trailers, on pull requests by people who can push.
 - **Rounds**: mean rounds, and the share of pull requests that finished in one.
 - **Thread outcomes**: how each rule's threads ended: fixed, dismissed, argued or open.
+- **Reviews in GitHub Actions**: under `reviews`, across every pull request Shepherd reviewed there:
+  - **Findings**: how many were fixed, closed by hand, argued or left open, and how many came back after a fix. A finding is fixed when the review checked the fix and resolved its thread.
+  - **Rounds**: mean rounds on merged pull requests, and the share that took one.
+  - **Cost**: what the reviews cost, and the cost per fixed finding. It covers the pull requests where every posted review recorded a price, and `cost.prs` says how many that is.
 
 ## Turn scores into pull requests
 

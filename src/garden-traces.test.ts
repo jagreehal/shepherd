@@ -18,7 +18,7 @@ const now = Date.parse("2026-10-18");
 
 const at = Date.parse("2026-10-17T10:00:00Z");
 
-const pr: PrRecord = { number: 42, headSha: HEAD, title: "fix", state: "MERGED", threads: [], commits: [parseCommit(HEAD, "fix\n\nShepherd: triage")], status: null, rounds: 1, trusted: true };
+const pr: PrRecord = { number: 42, headSha: HEAD, title: "fix", state: "MERGED", threads: [], commits: [parseCommit(HEAD, "fix\n\nShepherd: triage")], status: null, rounds: 1, trusted: true, review: null };
 
 const attrs = (values: Record<string, string | number | boolean>) => Object.entries(values).map(([key, v]) => ({ key, value: v === true || v === false ? { boolValue: v } : Number.isFinite(v) ? { doubleValue: v } : { stringValue: v } }));
 
@@ -140,10 +140,11 @@ const args = process.argv.slice(2);
 let result = [];
 if (args[0] === "pr") result = [{number:42,title:"fix",state:"MERGED",headRefOid:${JSON.stringify(HEAD)},author:{login:"author"}}];
 if (args.includes("graphql")) result = {data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}};
+if (args.includes("graphql") && args.includes("--slurp")) result = [result];
 if (args.some(a=>a.endsWith("/permission"))) result = {permission:"write"};
 if (args.some(a=>a.endsWith("/commits"))) result = [[{sha:${JSON.stringify(HEAD)},commit:{message:"fix\\n\\nShepherd: triage",committer:{date:"2026-10-17T10:00:00Z"}}}]];
 if (args.some(a=>a.endsWith("/status"))) result = {statuses:[{context:"shepherd",state:"success",description:"done",updated_at:"2026-10-17T10:00:00Z"}]};
-if (args.some(a=>a.endsWith("/comments"))) result = [[]];
+if (args.some(a=>a.endsWith("/comments") || a.endsWith("/reviews"))) result = [[]];
 console.log(JSON.stringify(result));
 `);
     chmodSync(gh, 0o755);

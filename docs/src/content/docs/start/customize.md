@@ -23,6 +23,7 @@ Find what you want in the first column:
 | Keep fixes out of code a person must own | `escalate.paths` in `.shepherd/config.yml` |
 | Make the review refuse or escalate a broken rule | `gate:` on the lens in `.shepherd/config.yml` |
 | Stop the review approving changes to some files | A `deny` category under `review:` in `.shepherd/config.yml` |
+| Require a number of people, or a team, on some paths | A GitHub ruleset. See [Decide who approves](#decide-who-approves) |
 | Set the tests, linters and models | `checks` and `models` in `.shepherd/config.yml` |
 | Share all of this across repositories | A pack, named under `extends` |
 
@@ -36,6 +37,31 @@ Each answers a different question:
 - **A `deny` category**: stops the review approving any change to it, whoever wrote it.
 
 For your most sensitive code, you'll want both.
+
+## Decide who approves
+
+The `shepherd` check says whether a change needs a person. GitHub counts the people. Use each for its part:
+
+| You want | Set |
+| --- | --- |
+| Low-risk changes to merge once the review approves them | Require the `shepherd` status in a branch rule, and no approvals |
+| One person on some paths, whatever the review says | A `deny` category for those paths. The check stays red until someone who can push approves the head |
+| Two people, or someone from a named team, on some paths | [**Required reviewers**](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#required-reviewers) in a GitHub ruleset: a team, its file patterns and how many approvals |
+| To see the verdicts before they block anything | Install the review, and leave the `shepherd` status out of your branch rules |
+
+To try `deny` categories and size limits before you rely on them, run your edited policy over pull requests that already merged:
+
+```bash
+shepherd gate replay --last 30 --policy-dir .shepherd
+```
+
+It calls no model and posts nothing. For each pull request it prints one of these, with the reason:
+
+- **`review`**: every gate passes, so it goes to the model review, which can approve it or send it to a person.
+- **`person`**: a person has to approve it.
+- **`refused`**: a gate refuses it before any review, such as a credential in the diff or a bot author.
+
+It then lists the ones a later pull request in the list reverted. If one says `review`, no rule asked for a person: consider a `deny` category for its paths. It finds reverts made with GitHub's **Revert** button.
 
 ## Example: require tenant ownership checks
 
@@ -123,6 +149,7 @@ Each part has its own check. `shepherd config validate` checks `.shepherd/config
 ```bash
 shepherd config validate                     # .shepherd/config.yml and the lenses it names
 shepherd gate config --policy-dir .shepherd  # review: as you edited it, and every review setting
+shepherd gate replay --policy-dir .shepherd  # which merged pull requests that policy sends to a person
 shepherd lens list                           # each lens, its files, and any problem with its rules
 shepherd config explain --working-tree       # every Shepherd setting and the file it came from
 shepherd preview --working-tree              # the reviewers, models and writes for your current change

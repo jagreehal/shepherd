@@ -68,7 +68,7 @@ If a model has no `pricing:` entry, the dollar budget can't apply. The review ru
 
 ## View usage
 
-To see what reviews cost across repositories and over time, use `shepherd garden`. It scores recent runs and can read their traces, with `--trace-cost-usd` setting the cost above which it flags a review. See [Improve reviews with garden](/shepherd/operations/gardening/) and [Garden trace scoring](/shepherd/operations/gardener-telemetry/).
+To see what reviews cost across repositories and over time, use `shepherd garden`. Each review records its cost when every model it ran has a `pricing:` entry, and garden adds these up and gives the cost per fixed finding. It can also read traces, with `--trace-cost-usd` setting the cost above which it flags a review. See [Improve reviews with garden](/shepherd/operations/gardening/) and [Garden trace scoring](/shepherd/operations/gardener-telemetry/).
 
 For invoice-accurate spend, use your model provider's billing console. Shepherd's figures come from the `pricing:` entries, so they're only as accurate as those rates.
 

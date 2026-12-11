@@ -48,6 +48,12 @@ push, and no person argued in their threads. Triage resolves findings it judged
 wrong too, so a resolved thread alone counts for nothing. `escapes` lists the
 incidents whose culprit PR the gate approved (Step 5b). `rounds` gives the merged PRs
 with a swarm summary, their mean rounds, and the share that took one.
+`reviews` covers the review in CI, whose findings carry no lens rule: how many
+were `fixed` (the reviewer checked the fix and resolved the thread), `closed`
+(someone else resolved it: they fixed it or set it aside, and GitHub does not say
+which), `argued` or `open`, how many `returned` after a fix, rounds on merged
+PRs, and `cost`. `cost.perFixedUsd` covers only the `cost.prs` PRs whose every
+review recorded a price. Each PR's own figures are in its `review`.
 `outcomes` sorts each lens rule's threads on PRs by someone who can push:
 `fixed` (an unreverted commit on that PR names the rule in `Shepherd-Fixes`; one trailer can cover several threads, so read this as an upper bound), `dismissed`
 (resolved with none: triage judged it wrong, or the author fixed it), `argued`
@@ -61,9 +67,10 @@ accepted fixes still come only from its unreverted `Shepherd-Fixes` trailers.
 | Signal | Means |
 |---|---|
 | `reverted_fix` | someone reverted a commit shepherd made |
+| `finding_returned` | a finding the review ruled fixed came back on a later head: read both threads, since the first fix may have been ruled too soon |
 | `human_replied` | a person replied in a shepherd thread: read it; only a correction counts against shepherd, agreement does not |
 | `round_cap` | the quality loop ran 4+ rounds without converging |
-| `stopped_short` | the loop ended needing the author (status `failure`) |
+| `stopped_short` | the local loop ended needing the author (status `failure`); a refusal in CI on its own never counts |
 | `loop_stalled` | shepherd committed, and the head has had no final status for 24 hours |
 | `churn` | more than 10 shepherd commits on one PR |
 | `trace_stage_failed` | an observed stage failed or did not finish |
@@ -99,7 +106,10 @@ the thread the author was left with was one triage should have fixed.
 
 One table per repo: PRs shepherd touched, PRs with each signal, and the share
 of PRs with no signal, the mean rounds and one-round share, plus the escapes
-count. A rule with more `dismissed` and `argued` than `fixed` threads is noise:
+count. When `reviews.prs` is above 0, add a row for the review in CI: findings by
+ending, returned, rounds, and cost per fixed finding with `cost.prs` beside it.
+Compare that cost between windows only when most reviewed PRs are priced. A
+cheaper review that fixes fewer findings is no saving. A rule with more `dismissed` and `argued` than `fixed` threads is noise:
 read those threads, and treat it as a cause in Step 2. Read the previous garden PR's body
 (`gh pr list -R jagreehal/shepherd --search "garden:" --state all --limit 1`)
 and give the change since then, so a merged edit shows whether it helped.

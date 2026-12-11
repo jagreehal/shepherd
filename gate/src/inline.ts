@@ -5,8 +5,8 @@ import type { OpenFinding, Ruling, Verdict } from "./github.ts";
 import { STANDARDS_FILE, type HouseRule } from "./house-rules.ts";
 import { type Combined, diffSectionPath, findingId, type LLMVerdict } from "./reviewer.ts";
 
-/** A finding on a line of the head's side of the diff. */
-export type Anchored = { path: string; line: number; body: string };
+/** A finding on a line of the head's side of the diff. `returns`: the thread of the fixed finding it brings back. */
+export type Anchored = { path: string; line: number; body: string; returns?: string };
 
 const MAX_ANCHORS = 25;
 
@@ -110,17 +110,37 @@ export function reviewFileStandards<T extends { notes: string[]; standards: Stan
   return { ...llm, standards: llm.standards.filter(posts), notes: [...llm.notes, ...llm.standards.filter((s) => !posts(s)).map((s) => s.finding)] };
 }
 
+/** A finding a STANDARDS_FILE rule stops from blocking: `rule` is that rule, copied from its source. */
+export type Waiver = Standard & { rule: string };
+
+// An included skill as `expandIncludes` marks it: its text never waives.
+const SKILL_TEXT = /<!-- included skill (\S+): [\s\S]*?\n<!-- end of \1 -->/g;
+
+// Shorter than this, a quote such as "the" is in any file.
+const QUOTE_MIN = 6;
+
+/** A text's words alone: a quote keeps them, and may lose the line breaks, marks and case around them. */
+const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Whether the STANDARDS_FILE the review read as `cited`, or one including it, says `quote` outside a skill. */
+const says = (rules: HouseRule[], cited: string, quote: string) => {
+  const said = words(quote);
+
+  return said.length >= QUOTE_MIN && rules.some((r) => !r.linked && (r.file === cited || r.includes?.includes(cited)) && ` ${words(r.text.replace(SKILL_TEXT, "\n"))} `.includes(` ${said} `));
+};
+
 /**
  * A finding stays waived only when its source is a STANDARDS_FILE that governs its file, or a file the root one includes
- * that is no skill. Any other blocks after all: it becomes an issue, and an approval that set it aside goes to a person.
+ * that is no skill, and the rule it quotes is in that text. Any other blocks after all: it becomes an issue, and an
+ * approval that set it aside goes to a person.
  */
 export function checkWaived(outcome: Combined, rules: HouseRule[]): Combined {
   const { llm } = outcome;
 
-  const holds = ({ source, finding }: Standard) => {
+  const holds = ({ source, finding, rule }: Waiver) => {
     const cited = path.posix.normalize(source.trim());
 
-    return path.posix.basename(cited) !== "SKILL.md" && reviewFilesAt(rules, issueAnchor(finding)?.path).includes(cited);
+    return path.posix.basename(cited) !== "SKILL.md" && reviewFilesAt(rules, issueAnchor(finding)?.path).includes(cited) && says(rules, cited, rule);
   };
 
   const refused = llm.waived.filter((w) => !holds(w));

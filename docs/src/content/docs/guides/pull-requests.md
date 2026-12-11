@@ -19,10 +19,11 @@ Shepherd posts the review as a COMMENT. Its heading carries the verdict, the hea
 | **Next** | What the author does next |
 | **What changed** | The reviewer's summary of the change |
 | **Safe because** | On an approval, the fact that makes the change safe, and whether the reviewer checked it |
+| **Finding threads** | Once a finding has been resolved on this pull request: how many are open, fixed, and closed by hand. A finding counts as fixed when Shepherd checked the fix and resolved its thread |
 | **Earlier rounds** | The verdict on each earlier head of this pull request |
 | **Issues** | The findings behind the verdict, numbered so a reply can name "issue 2" |
 | **Coding standards** | Places the change breaks a `REVIEW.md` rule. They don't change the verdict unless the rule says so, and each one holds the status only through its open thread |
-| **Not blocking, by `REVIEW.md`** | Findings that would block, had your `REVIEW.md` not said otherwise, each with its rule |
+| **Not blocking, by `REVIEW.md`** | Findings that would block, had your `REVIEW.md` not said otherwise, each with its rule quoted |
 | **Notes** | Observations that don't block, including breaches of other house rules |
 | **House rules not fully applied** | Rules a size or include limit left out of this review |
 | **Fix with a coding agent** | On a refusal or escalation, a prompt to paste into your agent |
@@ -57,6 +58,8 @@ To clear a finding, push a fix or resolve its thread.
 - **Explain or disagree**: reply to the comment. Shepherd never resolves a thread a person wrote in, so the thread stays open, and holds the status, until someone resolves it.
 
 GitHub sends no event for a resolved thread. After you resolve the last open thread, comment `/review` or submit any review, and Shepherd updates the status.
+
+When a later push brings a fixed finding back, Shepherd posts it as a new comment that links the earlier thread, and the review's **Finding threads** line says how many came back. A review that finds one back holds its approval, unless a `REVIEW.md` rule waives the finding.
 
 If part of the concern remains, or the review can't tell, the thread stays open with its history, and Shepherd posts nothing new for the same finding. Resolve it yourself if you disagree.
 
