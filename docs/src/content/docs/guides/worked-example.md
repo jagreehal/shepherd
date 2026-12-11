@@ -12,7 +12,7 @@ flowchart TD
     O[Open the pull request] --> R1[Review refuses it]
     R1 --> F[Someone comments /fix]
     F --> C[Shepherd pushes one commit]
-    C --> R2[Review passes the fix]
+    C --> R2[Review accepts the fix, escalates to a person]
     R2 --> P[A person reads the commit and approves]
     P --> S[The shepherd status turns success]
 ```
@@ -46,9 +46,11 @@ Shepherd starts the review when you open the pull request. About a minute later,
 > **Done when:** page 1 of a 35-row list returns the rows with ids 1 through 10, and page 2 returns ids 11 through 20<br>
 > **Test:** ordersPage(orders, 1)[0].id === 1 and ordersPage(orders, 2)[0].id === 11 for a 35-row list; same for customersPage
 
-The second is on the test, which passes whether page 1 starts at row 1 or row 11:
+The second is on the test in `src/customers.test.ts`:
 
 > ❌ **Blocks approval** · **the only test over new logic cannot fail for the behaviour it names**
+>
+> For a 35-row list, page 1 returns ten rows whether the offset is 0 or 10, so the assertion passes with the off-by-one in place. […]
 >
 > **Also at:** src/orders.test.ts:7<br>
 > **Done when:** a test fails if the page offset is wrong, because it checks which rows the page contains and not only how many
@@ -95,7 +97,7 @@ The author of this pull request works alone, with [`review.author_can_accept`](/
 To see the same steps in your repository:
 
 1. [Set up the review](/shepherd/integrations/github-actions/), and [the fix workflow](/shepherd/integrations/github-actions/#fix-findings-from-a-comment).
-2. Open a pull request with a mistake you planted. Try a few different ones to see what your model catches.
+2. Open a pull request with a mistake you planted. Try a few different ones to see what your model catches. The [local demo](/shepherd/guides/local-review/#try-it-on-planted-bugs) has examples to borrow.
 3. Wait for the review, then comment `/fix`.
 4. Read the commit, then approve it or push your own change.
 
