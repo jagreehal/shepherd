@@ -71,6 +71,8 @@ jobs:
       verdict: ${{ steps.settle.outputs.verdict }}
       state: ${{ steps.settle.outputs.state }}
       description: ${{ steps.settle.outputs.description }}
+      basis: ${{ steps.settle.outputs.basis }}
+      from: ${{ steps.settle.outputs.from }}
     timeout-minutes: 20 # a hung model call must not burn a runner for six hours; a killed run leaves the check pending
     env:
       SHEPHERD_VERSION: ${{ vars.SHEPHERD_VERSION || '0.28.0' }} # pinned: the engine decides the verdict, so bumps are deliberate; the SHEPHERD_VERSION variable overrides it
@@ -126,13 +128,15 @@ jobs:
         run: |
           f="$RUNNER_TEMP/settle.json"
           [ -f "$f" ] || exit 0
-          jq -e '(.head | test("^[0-9a-f]{40}$")) and (.retire | all(test("^PRRT_[A-Za-z0-9_-]+$"))) and (.verdict | IN("APPROVED", "REFUSED", "ESCALATE", "ERROR", "SKIPPED")) and (.check.state | IN("success", "failure", "pending", "error"))' "$f" >/dev/null
+          jq -e '(.head | test("^[0-9a-f]{40}$")) and (.retire | all(test("^PRRT_[A-Za-z0-9_-]+$"))) and (.verdict | IN("APPROVED", "KEPT", "REFUSED", "ESCALATE", "ERROR", "SKIPPED")) and (.check.state | IN("success", "failure", "pending", "error")) and (.check.basis // "" | test("^([0-9a-f]{64})?$")) and (.from // "" | test("^([0-9a-f]{40})?$")) and (.verdict != "KEPT" or (.check.basis and .from))' "$f" >/dev/null
           {
             echo "head=$(jq -r .head "$f")"
             echo "retire=$(jq -r '.retire | join(" ")' "$f")"
             echo "verdict=$(jq -r .verdict "$f")"
             echo "state=$(jq -r .check.state "$f")"
             echo "description=$(jq -r '.check.description | explode | map(select(. >= 32)) | implode | .[0:139]' "$f")"
+            echo "basis=$(jq -r '.check.basis // ""' "$f")"
+            echo "from=$(jq -r '.from // ""' "$f")"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -203,6 +207,8 @@ jobs:
       VERDICT: ${{ needs.review.outputs.verdict }}
       STATE: ${{ needs.review.outputs.state }}
       DESCRIPTION: ${{ needs.review.outputs.description }}
+      BASIS: ${{ needs.review.outputs.basis }}
+      FROM: ${{ needs.review.outputs.from }}
     steps:
       #status-app # A GitHub App signs the check, so a branch rule can refuse one set by any other workflow.
       #status-app - id: app
@@ -219,7 +225,10 @@ jobs:
           # Without the App, the job's own token sets the check.
           signer="${SIGNER:-github-actions[bot]}"
           [ -n "$HEAD_SHA" ] || HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
-          set_check() { GH_TOKEN="${STATUS_TOKEN:-$GH_TOKEN}" gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state="$1" -f description="${2:0:139}" >/dev/null; }
+          # An approval's link ends in the fingerprint of what the review read: a later push with the same one keeps the approval.
+          link=""
+          [ -z "$BASIS" ] || link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID#reviewed=$BASIS"
+          set_check() { GH_TOKEN="${STATUS_TOKEN:-$GH_TOKEN}" gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state="$1" -f description="${2:0:139}" ${link:+-f "target_url=$link"} >/dev/null; }
           reviews() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate | jq -s 'add // []'; }
           # The first of these logins that can push.
           pusher() { for u in $1; do case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$u/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) echo "$u"; break ;; esac; done; }
@@ -230,6 +239,12 @@ jobs:
               gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}' -f id="$id" >/dev/null || true
             fi
           done
+          if [ "$VERDICT" = KEPT ]; then
+            # Kept from an earlier head: only this signer's own approval there, of the same fingerprint, proves it.
+            signed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$FROM/statuses?per_page=100" --jq '[.[] | select(.context == "shepherd")]')
+            if jq -e --arg by "$signer" --arg end "#reviewed=$BASIS" 'map(select(.creator.login == $by))[0] | (.description // "" | startswith("approved;")) and (.target_url // "" | endswith($end))' <<<"$signed" >/dev/null; then VERDICT=APPROVED
+            else link=""; set_check error "the earlier approval could not be confirmed; comment /review to run it again"; exit 0; fi
+          fi
           now=""
           if [ -z "$VERDICT" ]; then
             # A person's review. One of shepherd's still running settles the head itself.
@@ -240,7 +255,7 @@ jobs:
             jq -e 'any(.state == "pending") | not' <<<"$since" >/dev/null || exit 0
             # The verdict is the last check this workflow signed on this head: anyone can post text that looks like a review.
             now=$(jq -r --arg by "$signer" '.[-1] | select(.creator.login == $by).description // ""' <<<"$since")
-            case "$now" in "approved;"*) VERDICT=APPROVED ;; "approved by "* | "a person decides"*) VERDICT=ESCALATE ;; esac
+            case "$now" in "approved;"*) VERDICT=APPROVED; link=$(jq -r --arg by "$signer" '.[-1] | select(.creator.login == $by).target_url // "" | select(test("#reviewed=[0-9a-f]{64}$"))' <<<"$since") ;; "approved by "* | "a person decides"*) VERDICT=ESCALATE ;; esac
           fi
           case "$VERDICT" in
             APPROVED | ESCALATE) ;;

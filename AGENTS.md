@@ -144,6 +144,13 @@ to all of them.
   last status that signer set on the head, never from a review's text. Every
   path that withdraws a verdict (a review starting, a draft, a missing label)
   settles as that signer too, or its old approval would stand.
+- **An approval is kept only on its signer's word.** A push that leaves the PR's
+  diff and the rules as they were keeps the approval without a review. The proof
+  is the fingerprint on the link of the `shepherd` status of the approved head:
+  `settle` reads it again and accepts only its own signer's. A review's text
+  names the head to look at and proves nothing. The review and the fingerprint
+  load their rules through one read (`readRules`): a rule the review reads any
+  other way could change without ending the approval.
 - **Shepherd's package is the trust root.** The review job can still set the
   check, so whatever it installs could fake a verdict. Shepherd publishes as
   one bundled file with no runtime dependencies: `bunx` fetches nothing else.

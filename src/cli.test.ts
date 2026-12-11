@@ -560,7 +560,7 @@ describe("adoption", () => {
   });
 
   test("the review job hands settle checked values, and the check's words arrive whole", () => {
-    type Settlement = { head: string; retire: string[]; verdict: string; check: { state: string; description: string } };
+    type Settlement = { head: string; retire: string[]; verdict: string; check: { state: string; description: string; basis?: string }; from?: string };
 
     const step = parse(readFileSync(path.resolve(import.meta.dir, "../templates/shepherd.yml"), "utf8")).jobs.review.steps.find((x: { id?: string }) => x.id === "settle");
 
@@ -580,6 +580,12 @@ describe("adoption", () => {
     expect(outputs({ head, retire: [], verdict: "REFUSED", check: { state: "failure", description: "changes needed: a\tb\u0001c é" } }).out).toContain("description=changes needed: abc é\n");
     expect(outputs({ head, retire: [], verdict: "SKIPPED", check: { state: "pending", description: "not reviewed: draft" } }).out).toContain("state=pending\ndescription=not reviewed: draft\n");
     expect(outputs({ head: "x; rm -rf /", retire: [], verdict: "REFUSED", check: { state: "failure", description: "x" } }).code).not.toBe(0); // checked before it is an output
+
+    const kept = { head, retire: [], verdict: "KEPT", check: { ...checkFor("APPROVED", "", 0), basis: "f".repeat(64) }, from: "b".repeat(40) };
+
+    expect(outputs(kept).out).toContain(`description=approved; no open thread\nbasis=${"f".repeat(64)}\nfrom=${"b".repeat(40)}\n`);
+    expect(outputs({ ...kept, from: undefined }).code).not.toBe(0); // kept from a head it does not name
+    expect(outputs({ ...kept, check: { ...kept.check, basis: "x y" } }).code).not.toBe(0);
   });
 
   test("settle reads the PR as it is: it resolves only shepherd's own threads, counts the open ones, and an escalation turns green only on an approval of this head from someone who can push", () => {
@@ -589,7 +595,7 @@ describe("adoption", () => {
     const ours = { author: bot, body: "x <!-- gate-run:1 -->" };
     const node = (nodes: object[]) => JSON.stringify({ data: { node: { isResolved: false, comments: { totalCount: nodes.length, nodes } } } });
     const threads = (...open: object[][]) => JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: open.map((nodes) => ({ isResolved: false, comments: { totalCount: nodes.length, nodes } })) } } } } });
-    const check = (state: string, description: string, by = "github-actions[bot]") => ({ state, description, creator: { login: by } });
+    const check = (state: string, description: string, by = "github-actions[bot]", target_url: string | null = null) => ({ state, description, creator: { login: by }, target_url });
     const approval = (login: string, head = "abc", state = "APPROVED") => ({ user: { login, type: "User" }, state, commit_id: head, body: "" });
 
     type World = { node?: Record<string, string>; open?: string; reviews?: object[]; perm?: Record<string, string>; checks?: ReturnType<typeof check>[]; commits?: [sha: string, message: string][] };
@@ -602,7 +608,7 @@ describe("adoption", () => {
       // gh: each read serves its fixture, already filtered as the step's --jq would; a resolve and the status are recorded.
       write(dir, { "bin/gh": `#!/bin/sh\ncase "$*" in *resolveReviewThread*) echo "$*" | grep -o 'id=[A-Za-z0-9_]*' >> ${dir}/resolved ;; *reviewThreads*) cat ${dir}/open ;; *PullRequestReviewThread*) id=$(echo "$*" | grep -o 'id=[A-Za-z0-9_]*' | cut -d= -f2); cat ${dir}/node/$id ;; *commits/*/statuses*) cat ${dir}/now ;; *pulls/*/reviews*) cat ${dir}/reviews ;; */compare/*) cat ${dir}/commits ;; *pulls/7*) echo jag ;; *collaborators/*) u=$(echo "$*" | sed 's|.*collaborators/\\([^/]*\\)/permission.*|\\1|'); cat ${dir}/perm/$u 2>/dev/null || echo read ;; *statuses/*) echo "$GH_TOKEN $*" > ${dir}/status ;; esac\n` });
       chmodSync(path.join(dir, "bin/gh"), 0o755);
-      spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", PR: "7", HEAD_SHA: "abc", RETIRE: "", VERDICT: "", STATE: "", DESCRIPTION: "", STATUS_TOKEN: "", SIGNER: "", GH_TOKEN: "job", ...env }, encoding: "utf8" });
+      spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", PR: "7", HEAD_SHA: "abc", RETIRE: "", VERDICT: "", STATE: "", DESCRIPTION: "", BASIS: "", FROM: "", STATUS_TOKEN: "", SIGNER: "", GH_TOKEN: "job", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "9", ...env }, encoding: "utf8" });
       const read = (f: string) => (existsSync(path.join(dir, f)) ? readFileSync(path.join(dir, f), "utf8") : "");
 
       return { resolved: read("resolved"), status: read("status") };
@@ -695,6 +701,32 @@ describe("adoption", () => {
     expect(settle({ ...bySam, checks: [reviewing(), old] }, app).status).toBe(""); // the App's own pending has not landed yet
     expect(settle({ ...bySam, checks: [check("success", "ok"), reviewing(), old] }, app).status).toBe("");
     expect(settle({ ...bySam, checks: [check("success", "ok"), old, reviewing("my-app[bot]")] }, app).status).toMatch(/^app .*state=success/); // that review finished
+
+    // An approval carries the fingerprint of what it rests on, and keeps it when a person's review settles the head again.
+    const basis = "f".repeat(64);
+    const link = `https://github.com/o/r/actions/runs/9#reviewed=${basis}`;
+    const before = `https://github.com/o/r/actions/runs/3#reviewed=${basis}`;
+
+    expect(settle({}, { ...approved, BASIS: basis }).status).toContain(`target_url=${link}`);
+    expect(settle({}, approved).status).not.toContain("target_url");
+    expect(settle({ checks: [check("failure", "approved; 1 open thread(s) to resolve", undefined, before)] }, {}).status).toContain(`target_url=${before}`);
+
+    // One kept from an earlier head stands only on its signer's own approval there, of the same fingerprint.
+    const kept = { ...approved, VERDICT: "KEPT", BASIS: basis, FROM: "b".repeat(40) };
+
+    expect(settle({ checks: [check("success", "approved; no open thread", undefined, before)] }, kept).status).toContain(`state=success -f description=approved; no open thread -f target_url=${link}`);
+    expect(settle({ checks: [check("success", "approved; no open thread", undefined, before)], open: threads([ours]) }, kept).status).toContain("approved; 1 open thread(s) to resolve");
+
+    for (const checks of [
+      [],
+      [check("success", "approved; no open thread")],
+      [check("success", "approved; no open thread", undefined, before.replace(/f$/, "e"))],
+      [check("success", "approved by sam", undefined, before)],
+      [check("pending", "shepherd is reviewing this head"), check("success", "approved; no open thread", undefined, before)],
+    ]) expect(settle({ checks }, kept).status).toContain("state=error");
+
+    expect(settle({ checks: [check("success", "approved; no open thread", undefined, before)] }, { ...kept, ...app }).status).toMatch(/^app .*state=error/); // another workflow's
+    expect(settle({ checks: [check("success", "approved; no open thread", "my-app[bot]", before)] }, { ...kept, ...app }).status).toMatch(/^app .*state=success/);
 
     // A draft, or a PR without its label: the App withdraws the approval it signed on this head.
     expect(settle({ ...bySam, checks: [check("success", "approved; no open thread", "my-app[bot]")] }, { ...app, VERDICT: "SKIPPED", STATE: "pending", DESCRIPTION: "not reviewed: draft" }).status).toMatch(/^app .*state=pending -f description=not reviewed: draft/);

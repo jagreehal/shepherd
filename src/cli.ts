@@ -67,10 +67,9 @@ import { numberDiff } from "./diff.ts";
 import { formatLeads, leadsAt } from "./leads.ts";
 import { prInterdiff, prStack } from "./stack.ts";
 import { flush, recordEvent, traceFile } from "./trace.ts";
-import { compareDiff, issueComments, latestVerdict, listReviews, reviewThreads as prThreads, withBudget, withDeadline } from "../gate/src/github.ts";
+import { issueComments, latestVerdict, listReviews, reviewThreads as prThreads, withBudget, withDeadline } from "../gate/src/github.ts";
 import { useSettings } from "../gate/src/config.ts";
 import { loadPolicy as reviewerPolicy, readTrusted, shepherdModel, workflowChoices } from "../gate/src/policy.ts";
-import { approvedDiffUnchanged } from "../gate/src/retention.ts";
 import { githubSetup, KEY_MODELS, modelProblem, pickModel } from "./setup.ts";
 import { type PrFacts, prStatus } from "./status.ts";
 import { DEFAULT_LOOK, showWorkingNote, WORKING_IMAGE } from "./working.ts";
@@ -948,17 +947,9 @@ function prFacts(pr: number): PrFacts {
   const checks = z.array(z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable(), html_url: z.string().nullable(), app: z.object({ slug: z.string() }).nullable() })).parse(run(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`, "--jq", ".check_runs"]));
   const otherApps = checks.flatMap((c) => (c.app?.slug === "github-actions" ? [] : [{ name: c.name, status: c.status, conclusion: c.conclusion ?? "", url: c.html_url ?? "" }]));
 
-  // The gate keeps an approval across a push that leaves the PR's diff byte-identical, without a new review: check
-  // the same thing it checks, so a kept approval reads as current and a stale one does not.
   const verdict = latestVerdict(reviews);
-
-  const kept = verdict?.verdict === "APPROVED" && !head.startsWith(verdict.head) && verdict.base !== "" && !verdict.evidenceUnseen && (() => {
-    try {
-      return approvedDiffUnchanged(compareDiff(repo, verdict.base, verdict.head, repoRoot), compareDiff(repo, view.baseRefName, head, repoRoot));
-    } catch {
-      return false;
-    }
-  })();
+  // An approval the gate carried to this head over an unchanged diff: the check says so, and the review is of an older one.
+  const kept = verdict?.verdict === "APPROVED" && !head.startsWith(verdict.head) && !!own?.description?.startsWith("approved;");
 
   const threads = prThreads(repo, pr, repoRoot);
 
