@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { gitSafe } from "./git-safe.ts";
+import { gitEnv, gitSafe } from "./git-safe.ts";
 import { callTimeout, type OpenFinding } from "./github.ts";
 import { insideRepo, reviewWithTools, type RunRecord } from "./llm.ts";
 import { addedSecrets } from "./policy.ts";
@@ -121,7 +121,7 @@ type FixInput = {
 };
 
 function patchOf(checkout: string): string {
-  const git = (...args: string[]) => execFileSync("git", [...gitSafe(checkout), "-C", checkout, ...args], { encoding: "utf8", maxBuffer: 16 << 20, timeout: callTimeout() });
+  const git = (...args: string[]) => execFileSync("git", [...gitSafe(checkout), "-C", checkout, ...args], { env: gitEnv(), encoding: "utf8", maxBuffer: 16 << 20, timeout: callTimeout() });
 
   git("add", "-A");
 

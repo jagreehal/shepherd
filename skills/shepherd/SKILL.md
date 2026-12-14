@@ -151,14 +151,17 @@ author wrote. A thread an earlier run deferred is still open work for this run.
 
 ## HEAD threading
 
-Every round can move HEAD, and the gate keys off the final one:
+Every round can move HEAD, and the gate keys off the final one. At every
+handoff local HEAD is the PR's head on GitHub: a commit the pin check does not
+accept is parked off the branch (Step 2b), never left on it, so no stage has to
+tell a local head from a published one.
 
 ```
 H0 = Step 1 HEAD
 Step 2  rounds r = 1..N (N <= 4, stop on a dry round)
           swarm when warranted, at H(r).0   (comments only; HEAD unchanged)
           triage(head_sha_in = H(r).0)     -> H(r).1
-          simplify when warranted, at H(r).1; commit + push if it changed files -> H(r).final
+          simplify when warranted, at H(r).1; commit, push only if the pin check accepts it, else park -> H(r).final
         H1 = last round's final HEAD
 Step 3  ci-repair(head_sha_in = H1)        -> H2
 Step 4  gate at H2
@@ -193,15 +196,19 @@ gh pr view --json number,url,baseRefName,headRefOid,state,isDraft,updatedAt,labe
   --jq '{number, url, base: .baseRefName, head_sha: .headRefOid, state, isDraft, updatedAt, labels: [.labels[].name]}'
 ```
 
-Take owner/repo from `url`. Merged or closed: stop with a final summary.
+Take `<host>`, `<owner>` and `<repo>` from `url`. Every later `gh` command names
+them: `-R <host>/<owner>/<repo>` on `gh pr` and `gh run`, `--hostname <host>` on
+`gh api`. Left to its defaults, `gh` picks the host and repository from the
+local remotes or `GH_HOST`, and could read or write a same-named repository on
+another server. Merged or closed: stop with a final summary.
 
 **Fast path.** On a re-invocation where HEAD and `updatedAt` both match the
 carried state and the gate needs nothing, check
-`gh pr checks <number> --json name,state,bucket,workflow` (CI changes do not
+`gh pr checks -R <host>/<owner>/<repo> <number> --json name,state,bucket,workflow` (CI changes do not
 bump `updatedAt`; `bucket` is `pass`, `fail`, `pending`, `skipping` or `cancel`). Skip the iteration only if nothing fails. Narrate the skip,
 print the state line, and hand back.
 
-**Draft.** Invoking shepherd says the PR is ready: `gh pr ready <number>`. That
+**Draft.** Invoking shepherd says the PR is ready: `gh pr ready -R <host>/<owner>/<repo> <number>`. That
 also wakes the repo's review bots, which take minutes; set
 `bot_reviews_pending = true` so round 1 does not mistake silence for a clean PR.
 
@@ -224,8 +231,16 @@ reading of the code. Its evidence holds to these rules:
 
 **Be on the PR branch.** Every runner commits to it from this tree. If the
 tree has uncommitted changes, stop and ask; never stash or discard them.
-Otherwise `gh pr checkout <number>`, `git pull --ff-only`, and confirm
-`git rev-parse HEAD` equals `H0`. Tell every runner the tree is the author's
+Otherwise `gh pr checkout -R <host>/<owner>/<repo> <number>`, `git pull --ff-only`, and confirm
+`git rev-parse HEAD` equals `H0`. A branch only ahead of `H0`
+(`GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git merge-base --is-ancestor H0 HEAD`) whose every commit ahead on the
+branch's own line (`GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git rev-list --first-parent H0..HEAD`: a base merge
+brings the base's commits along) carries
+`Shepherd: triage`, `Shepherd: simplify` or `Shepherd: ci-repair` holds an
+interrupted run's unpushed commits: park them as Step 2b does, which brings HEAD
+back to `H0`; their threads are still open and CI still fails, so this run's
+triage and ci-repair fix them again. Any
+other difference, or a commit ahead without that trailer: stop and ask. Tell every runner the tree is the author's
 own PR head. On a PR by someone other than the logged-in user, confirm with
 `AskUserQuestion` before the first push to their branch.
 
@@ -235,7 +250,7 @@ own PR head. On a PR by someone other than the logged-in user, confirm with
 - `wrong_base` set: most of the PR's commits already sit on another long-lived
   branch, so the diff is mostly other people's merged work. Review nothing. Set
   the `shepherd` status to `failure` with "retarget to `<branch>`: `<on>` of
-  `<total>` commits are already there (`gh pr edit <number> --base <branch>`)",
+  `<total>` commits are already there (`gh pr edit -R <host>/<owner>/<repo> <number> --base <branch>`)",
   report the same line, and stop.
 - `parent` set: the PR is stacked on open PR `#<parent.number>` into the same
   base. Review only this PR's change: write
@@ -244,7 +259,7 @@ own PR head. On a PR by someone other than the logged-in user, confirm with
   reviewed in the parent's PR. The gate holds its approval until the parent is
   approved on its current head, so a stacked PR finishes `pending`, "waiting on
   #<parent>", until then.
-- Neither, or the command exits non-zero: `gh pr diff <number>`. On an error,
+- Neither, or the command exits non-zero: `gh pr diff -R <host>/<owner>/<repo> <number>`. On an error,
   name it in the round's summary.
 
 Write the patch to `"$(git rev-parse --git-common-dir)/shepherd/<short_sha>.patch"`
@@ -284,18 +299,90 @@ counts, `gate`, and any `validation_requests`, which go through the validation
 flow in `references/dispatch.md` before the round can be dry.
 
 Check triage's result against GitHub before trusting it: re-run the thread
-query, and any thread it reported actioned or resolved that is still open goes
-back to a triage runner one rung up, scoped to those threads. Cheap runners fix
-code and forget to resolve, or commit and forget to push.
+query, and any thread it reported resolved, or actioned with no commit in
+`pins`, that is still open goes back to a triage runner one rung up, scoped to
+those threads. A thread whose commit has a `pins` entry stays open by design
+until the pin check below: check it only after the push runner reports, and
+send it back only when that runner said it resolved it. Cheap runners fix code
+and forget to resolve, or commit and forget to push.
+
+Check each pin before its thread resolves or its fix is pushed: as a sub-step
+triage pushes nothing and leaves the threads its commits fix open, since a push
+starts a CI review that can resolve a thread without the pin. `shepherd pin`
+runs the PR's code, which the trust rules allow only on a PR by the logged-in
+user: on anyone else's PR run none, accept no pin, and push no commit that has
+one. For every entry in `pins` with `"status": "pinned"`, run
+`shepherd pin --commit <commit> --expect <expect> -- <command>` yourself. It
+checks the commit as it was committed, so later commits do not change the
+answer. Accept it only on `"status": "pinned"` with an `evidence` line that
+names `expect`. Read each `"status": "none"` entry's commit against its
+`reason`, and accept it only when the diff changes no behaviour. Choose
+`push_sha`: the newest commit such that every commit in
+`GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git rev-list H(r).0..<push_sha>` has an entry in `pins` you accepted. Count
+from `H(r).0`, the PR head triage was handed, never `origin/<branch>`: that is
+read through the fetch URL and can be stale or another repository's branch,
+and a commit it already holds would skip the check. The environment switches
+off replace refs and grafts, as `references/push.md` explains: a rewritten
+history could hide a commit from this list and publish it unchecked.
+A push publishes every ancestor, so a commit whose pin failed, whose `none` you
+did not accept, or that has no entry at all holds back everything after it.
+Every push, by any runner or by you, follows `references/push.md`: its checks,
+its one command, and what to do with its outcome. `<expected>` is the PR head
+the commits were made on, never one read since. Only a confirmed push moves a
+recorded head or lets a thread resolve; an unconfirmed one stops the round, and
+the next iteration re-baselines from GitHub.
+The same check covers every push in the loop, by any runner or by you:
+simplify's commit (Step 2c) and ci-repair's repair (Step 3) land only with an
+accepted entry, a pin for a change in behaviour or a `"status": "none"` whose
+diff changes none. One that is not accepted is parked as below, never pushed.
+
+Each pin was checked at its own commit, and a later commit can undo it, so the
+push waits on a recheck of the head being pushed, and every time `push_sha`
+changes, for any reason, the recheck runs again on the new one: a fix that held
+on a later head can be broken on an earlier one. For every accepted behaviour
+fix in `H(r).0..<push_sha>`, run
+`shepherd pin --commit <push_sha> --revert <commit> --expect <expect> -- <command>`.
+Red takes only that fix's diff out of `push_sha` and keeps everything after
+it; when taking it out conflicts with later commits the answer is
+`unchecked`. When any fix is not `pinned` there, lower `push_sha` to that
+fix's parent and recheck the fixes still below it; when none remains, push
+nothing this round. A fix that failed here goes back to a triage runner one rung
+up with both results, its thread open.
+
+Then start one triage runner at the same rung with `push_sha`,
+`resolve_pinned` (the accepted threads whose commit is an ancestor of it), and
+`thread_state`: those threads' entries from triage's `thread_state`, each
+thread's comment count, last comment id and newest comment edit when triage fixed it. Before
+pushing, the runner reads every one of those threads again; when a person has
+joined any of them since, or edited a comment in one, it pushes nothing and reports the thread. Then lower
+`push_sha` below that thread's commit, leave the thread for its author, run the
+recheck above on the new `push_sha`, and only then hand over again. Otherwise it pushes
+exactly `push_sha` and resolves the threads, reading each once more first. A
+behaviour fix with no pin, or one that comes back `unpinned` or `unchecked`,
+stays open and goes back to a triage runner one rung up, with the thread id and
+the pin entry, to strengthen the test.
+
+**Park what was not pushed.** Once the runner has pushed (or pushed nothing),
+any commits above the PR's head on GitHub leave the branch:
+`git update-ref refs/shepherd/parked/<stage>-<sha> HEAD` with `<stage>` the
+runner that made them (`triage`, `simplify`, `ci-repair`, `startup`) and `<sha>`
+HEAD's full hash, then `git reset --keep <PR head>`. The hash keeps each park
+its own ref, so triage and simplify parking in one round, or a later iteration,
+never overwrite an earlier one. They are shepherd's own commits, kept under that
+ref, and their threads are still open; the runner one rung up may cherry-pick
+from it. Local HEAD is the PR's head again before simplify, ci-repair or the
+gate starts, and the summary names the parked ref.
 
 Shepherd never acts on a thread itself. A thread a runner deferred stays
 deferred for the user, even when the loop disagrees; say so in the summary
 instead of applying the change.
 
 After every runner that reports a new head, check the remote agrees:
-`gh pr view <number> --json headRefOid -q .headRefOid` must equal
-`new_head_sha`. A commit the runner made but did not push is pushed now, and the
-discrepancy goes in the summary; any other mismatch means someone else pushed,
+`gh pr view -R <host>/<owner>/<repo> <number> --json headRefOid -q .headRefOid` must equal
+`new_head_sha`. Never push a commit the runner made but did not push yourself:
+hand it to the push runner above again, with the same `push_sha` and
+`thread_state`, so the thread check runs before anything publishes; what it
+does not push is parked. Put the discrepancy in the summary. Any other mismatch means someone else pushed,
 so stop the round and re-baseline next iteration.
 
 **c. simplify, when warranted.** Same gate as swarm, keyed on
@@ -306,7 +393,9 @@ every deferred thread's `file:line`, so it cannot undo a review fix or decide a
 deferred question.
 Confirm its claimed changes with `git status --porcelain` in your own tree;
 then `git add`, commit `refactor: simplify pass` with the trailer
-`Shepherd: simplify`, push. Set `simplify_marker_sha = HEAD`.
+`Shepherd: simplify`. Read its diff as a `"status": "none"` entry under the pin
+check: push it as `references/push.md` says when it changes no behaviour, otherwise park it as
+Step 2b does and name it in the summary. Set `simplify_marker_sha = HEAD`.
 
 **d. Keep the PR description true.** Review fixes change behaviour the
 description may not mention, and the gate refuses undisclosed behaviour in risky
@@ -316,8 +405,8 @@ throws, or writes, upsert one section at the end of the PR body, between
 with one line per behaviour change, its commit, and the test that covers it. Re-check the lines already
 there against the head: correct or drop one a later commit undid, so the
 section never claims a change the code no longer makes. Edit only that section;
-the rest of the body is the author's. `gh pr view --json body`, then
-`gh pr edit <number> --body-file <file>`.
+the rest of the body is the author's. `gh pr view -R <host>/<owner>/<repo> --json body`, then
+`gh pr edit -R <host>/<owner>/<repo> <number> --body-file <file>`.
 
 **e. Dry?** A round is dry when triage actioned, resolved, and promoted nothing,
 added no deferred thread, simplify changed nothing, no validation request is
@@ -328,13 +417,13 @@ will not fix itself: it does not block a dry round, and the final summary names
 it as unreviewed.
 
 While `bot_reviews_pending` is true, poll once before the next triage:
-`gh pr view <number> --json latestReviews --jq '[.latestReviews[].author.login]'`.
+`gh pr view -R <host>/<owner>/<repo> <number> --json latestReviews --jq '[.latestReviews[].author.login]'`.
 Nothing yet: wait about 90 seconds, poll once more, then clear the flag either
 way. When the head has a **Claude Code Review** check run, its status and
 title replace the guess:
 
 ```bash
-gh api 'repos/<owner>/<repo>/commits/<head_sha>/check-runs?check_name=Claude%20Code%20Review' \
+gh api --hostname <host> 'repos/<owner>/<repo>/commits/<head_sha>/check-runs?check_name=Claude%20Code%20Review' \
   --jq '.check_runs[] | {status, conclusion, title: .output.title}'
 ```
 
@@ -365,12 +454,23 @@ When no check is failing, the branch is 0 commits behind its base, and no CI
 summary comment carries a warning (all cheap to read: `gh pr checks`,
 `git rev-list --count HEAD..origin/<base>`, the PR's bot comments), record ci-repair as a no-op without dispatching; `H2 = H1`. Otherwise, one
 runner at the second rung with `head_sha_in = H1`. Relay its narration.
-Record `new_head_sha` as `H2`. Check the result's shape: `ci` must carry
-`pass/pending/fail/failing` and `base_update.status` must be `updated`,
+Check the whole result before anything is pushed. First its shape: `ci` must
+carry `pass/pending/fail/failing` and `base_update.status` must be `updated`,
 `resolved`, `current`, `behind`, or `conflict` (`behind`: the fix mode kept it
-from updating the branch). Any `validation_requests` go through the validation
-step, as triage's do. A malformed result means the runner skipped the real
-steps; reissue it one rung up rather than accept it.
+from updating the branch). A malformed result means the runner skipped the real
+steps: park its commit and reissue it one rung up rather than accept it. Then
+any `validation_requests` go through the validation step, as triage's do; a
+repair the validator does not accept is parked.
+A base conflict ci-repair resolved also comes back committed, not pushed, in
+`base_update.commit_sha`: once the shape and validation checks pass, push it as
+`references/push.md` says, with `<expected>` = `H1`; when they fail, park it.
+A merge has no pin: the conflict rules in ci-repair already sent anything
+risky to the author, and the next iteration's swarm reviews the result.
+A repair comes back committed, not pushed: check `repair.pin` as Step 2b checks
+a triage entry (`shepherd pin --commit <commit_sha> --expect <expect> -- <command>`
+must say `pinned`, or the diff must change no behaviour for `none`), and only
+then push it as `references/push.md` says; otherwise park it and report the failure unrepaired.
+Record the PR's head after that as `H2`.
 
 A base conflict is surfaced in one line and Step 4 still runs: it blocks the
 merge, not the review.
@@ -390,14 +490,14 @@ those can skip `.github/`, and a missed gate reads as `absent`.
 Guard first:
 
 ```bash
-gh pr view <number> --json isDraft,headRefOid
+gh pr view -R <host>/<owner>/<repo> <number> --json isDraft,headRefOid
 ```
 
 - `headRefOid != H2`: someone pushed under you. Skip; the next iteration re-baselines.
 - Draft: mark ready; the review skips drafts, and the check reads `not reviewed: PR is a draft`.
 
 **Label mode** (the gate policy sets `label:`): when
-`gate_applied_for_sha != H2`, `gh pr edit <number> --add-label <label>` and set
+`gate_applied_for_sha != H2`, `gh pr edit -R <host>/<owner>/<repo> <number> --add-label <label>` and set
 `gate_applied_for_sha = H2`. **All-PRs mode:** the gate runs on every push; there
 is nothing to apply.
 
@@ -405,7 +505,7 @@ Read the verdict every time from the `shepherd` check on `H2`, the head you
 pushed. The check carries the review's verdict; every review posts as a COMMENT.
 
 ```bash
-gh api "repos/{owner}/{repo}/commits/<H2>/statuses" \
+gh api --hostname <host> "repos/<owner>/<repo>/commits/<H2>/statuses" \
   --jq '[.[] | select(.context == "shepherd")][0] | {state, description}'
 ```
 
@@ -420,11 +520,11 @@ gh api "repos/{owner}/{repo}/commits/<H2>/statuses" \
   never enters context:
 
   ```bash
-  gh pr view <number> --json latestReviews \
+  gh pr view -R <host>/<owner>/<repo> <number> --json latestReviews \
     --jq '[.latestReviews[] | select(.body | contains("<!-- gate-run:")) | .body[:1200]][0]'
   ```
 - `error`: the review did not finish. Comment `/review` once per head.
-- No status on `H2`, and `gh run list --workflow shepherd.yml --json
+- No status on `H2`, and `gh run list -R <host>/<owner>/<repo> --workflow shepherd.yml --json
   displayTitle,status,conclusion,createdAt` shows no run titled `shepherd
   #<number>` since the push, or only cancelled and skipped ones: nothing will
   review `H2` on its own. Ask once per head, when `gate_applied_for_sha != H2`: in label mode
@@ -446,7 +546,7 @@ where the loop got to even after this session ends. Green CI must never read
 as "done" while shepherd still has work or is waiting on the author:
 
 ```bash
-gh api "repos/<owner>/<repo>/statuses/<H2>" -f context=shepherd \
+gh api --hostname <host> "repos/<owner>/<repo>/statuses/<H2>" -f context=shepherd \
   -f state=<success|pending|failure> -f description="<one line, under 140 characters>"
 ```
 
@@ -455,7 +555,7 @@ a person's "changes requested" only where it requires reviews, and it arrives as
 a review body that no thread carries, so triage never sees it:
 
 ```bash
-gh api "repos/<owner>/<repo>/pulls/<number>/reviews?per_page=100" --paginate | jq -s 'add // [] | map(select(.user != null and .user.type != "Bot" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED"))) | group_by(.user.login) | map(last | select(.state == "CHANGES_REQUESTED") | .user.login)'
+gh api --hostname <host> "repos/<owner>/<repo>/pulls/<number>/reviews?per_page=100" --paginate | jq -s 'add // [] | map(select(.user != null and .user.type != "Bot" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED"))) | group_by(.user.login) | map(last | select(.state == "CHANGES_REQUESTED") | .user.login)'
 ```
 
 It lists each person whose latest verdict is still "changes requested". A later

@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setting } from "./config.ts";
-import { gitSafe } from "./git-safe.ts";
+import { gitEnv, gitSafe } from "./git-safe.ts";
 import { TimedOut, callTimeout } from "./github.ts";
 import type { ScrutinyFlag } from "./policy.ts";
 import { SUBDIR_BUDGET, expandIncludes, subdirApplies } from "./review-md.ts";
@@ -60,7 +60,7 @@ export function ruleLinks(file: string, text: string): string[] {
  */
 export function readHouseRules(repoRoot: string, ref: string, paths: string[]): HouseRules {
   const safe = gitSafe(repoRoot);
-  const git = (args: string[]) => execFileSync("git", [...safe, "--literal-pathspecs", "-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout(), maxBuffer: 64 * 1024 * 1024 });
+  const git = (args: string[]) => execFileSync("git", [...safe, "--literal-pathspecs", "-C", repoRoot, ...args], { env: gitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout(), maxBuffer: 64 * 1024 * 1024 });
   const unread: string[] = [];
 
   const read = (file: string): string | null => {

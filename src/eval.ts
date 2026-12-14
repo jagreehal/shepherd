@@ -142,12 +142,26 @@ export type ScoreRow = {
   precision: number | null; // bugs found / findings above NIT, over complete runs
   recall: number | null; // bugs found / bugs, over every run: one that did not complete found none
   false_positives: number;
+  clean_false_positives: number; // of those, findings above NIT on cases with no bugs: the only measure on code that is right
   near_misses: number;
   duplicates: number;
   per_bug: Record<string, number>; // how often each bug was found across every run of its case: 1 always, 0 never
+  recall_ci: [number, number] | null; // Wilson 95% interval; repeats of one case are not independent, so read it as at least this wide
+  precision_ci: [number, number] | null;
   cost_usd: number | null; // mean per run; null unless every run reported a cost
   duration_ms: number | null;
 };
+
+/** The Wilson score 95% interval for `k` of `n`: honest at small n, where `k / n` alone looks precise. */
+export function wilson(k: number, n: number): [number, number] | null {
+  if (!n) return null;
+  const z = 1.96;
+  const p = k / n;
+  const centre = (p + (z * z) / (2 * n)) / (1 + (z * z) / n);
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / (1 + (z * z) / n);
+
+  return [Math.max(0, centre - half), Math.min(1, centre + half)];
+}
 
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
@@ -195,9 +209,12 @@ export function scoreRuns(cases: EvalCase[], runs: EvalRun[]): ScoreRow[] {
       precision: actionable ? found / actionable : null,
       recall: bugs ? found / bugs : null,
       false_positives: scored.reduce((n, x) => n + x.s.false_positives, 0),
+      clean_false_positives: scored.filter((x) => !x.c.bugs.length).reduce((n, x) => n + x.s.false_positives, 0),
       near_misses: scored.reduce((n, x) => n + x.s.near_misses, 0),
       duplicates: scored.reduce((n, x) => n + x.s.duplicates, 0),
       per_bug: perBug,
+      recall_ci: wilson(found, bugs),
+      precision_ci: wilson(found, actionable),
       // Unknown, unless every run priced itself: one $0.01 run beside unpriced ones says nothing about the average.
       cost_usd: group.every((r) => r.cost_usd !== null) ? mean(group.map((r) => r.cost_usd!)) : null,
       duration_ms: mean(group.map((r) => r.duration_ms)),
@@ -205,13 +222,19 @@ export function scoreRuns(cases: EvalCase[], runs: EvalRun[]): ScoreRow[] {
   }).sort((a, b) => a.split.localeCompare(b.split) || (b.recall ?? -1) - (a.recall ?? -1) || (b.precision ?? -1) - (a.precision ?? -1) || a.config.localeCompare(b.config));
 }
 
-const NOISE = 0.05; // a recall or precision gap this small between configurations is within run-to-run noise
+// A policy tolerance, not a measured noise level: a gap this small is one the team accepts for a cheaper run. The Wilson
+// intervals beside each score show how much the cases can actually tell apart.
+const TOLERANCE = 0.05;
+
+// A floor on the evidence before any pick, not a guarantee that a TOLERANCE gap is real: at 10 bugs an interval is still
+// about 0.5 wide. Read the intervals.
+const MIN_HELDOUT_BUGS = 10;
 
 /** The configuration `pick` recommends, or none, and why. */
 export type Choice = { config: string | null; reason: string };
 
 /**
- * The configuration to run: on held-out cases, the cheapest whose recall and precision are both within noise of the
+ * The configuration to run: on held-out cases, the cheapest whose recall and precision are both within the policy tolerance of the
  * best. None, with the reason, unless at least two configurations ran the same cases the same number of times, every
  * run completed, and each reported a cost and a score.
  */
@@ -230,13 +253,19 @@ export function pick(rows: ScoreRow[]): Choice {
   const unscored = held.find((r) => r.cost_usd === null || r.recall === null || r.precision === null);
 
   if (unscored) return none(`${unscored.config} has no cost or no score`);
+  const bugs = Object.keys(held[0]!.per_bug).length;
+
+  if (bugs < MIN_HELDOUT_BUGS) return none(`held-out cases hold ${bugs} bug(s): ${MIN_HELDOUT_BUGS} or more before pick names one`);
+  const clean = Object.keys(held[0]!.coverage).filter((id) => !Object.keys(held[0]!.per_bug).some((k) => k.startsWith(`${id}/`)));
+
+  if (!clean.length) return none("no held-out case is clean: add one with no bugs, the only measure of false positives on right code");
   const bestRecall = Math.max(...held.map((r) => r.recall!));
   const bestPrecision = Math.max(...held.map((r) => r.precision!));
-  const close = held.filter((r) => r.recall! >= bestRecall - NOISE && r.precision! >= bestPrecision - NOISE).sort((a, b) => a.cost_usd! - b.cost_usd!);
+  const close = held.filter((r) => r.recall! >= bestRecall - TOLERANCE && r.precision! >= bestPrecision - TOLERANCE).sort((a, b) => a.cost_usd! - b.cost_usd!);
 
-  if (!close.length) return none("no configuration is within noise of the best on both recall and precision: the trade-off is a person's call");
+  if (!close.length) return none("no configuration is within tolerance of the best on both recall and precision: the trade-off is a person's call");
 
-  return { config: close[0]!.config, reason: `cheapest within ${NOISE} of the best held-out recall and precision` };
+  return { config: close[0]!.config, reason: `cheapest within the ${TOLERANCE} policy tolerance of the best held-out recall and precision; read the intervals before trusting the gap` };
 }
 
 /** A hash of every file under `dir`: two runs with the same hash ran the same skill text, committed or not. */

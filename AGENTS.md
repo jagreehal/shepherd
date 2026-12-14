@@ -224,8 +224,8 @@ to all of them.
 - GitHub is the record, not the session: swarm dedupes against open threads
   and numbers rounds from its summary comment on every run.
 - A default rung or role changes only on `shepherd eval` scores over the
-  held-out cases (`evals/README.md`): the cheapest configuration within noise
-  of the best, never price alone.
+  held-out cases (`evals/README.md`): the cheapest configuration within the
+  0.05 policy tolerance of the best, never price alone.
 - Runners work in the caller's own tree. Never `isolation: "worktree"`.
 - Runners never wait on background work; everything finishes inside the turn.
 - Triage, simplify, and ci-repair run in sequence, never in parallel: they

@@ -68,7 +68,7 @@ exactly and ignore this table.
 
 A default rung, the harness ladder above, or a role below changes only on
 `shepherd eval score` results over the held-out cases (`evals/README.md` in the
-shepherd repository): the cheapest configuration within noise of the best.
+shepherd repository): the cheapest configuration within the 0.05 policy tolerance of the best.
 Price alone never moves a role down a rung.
 
 ## Roles

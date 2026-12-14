@@ -1,0 +1,31 @@
+{
+  "id": "suggestion-identical-line",
+  "split": "heldout",
+  "source": {
+    "repo": ".",
+    "base": "894ccf0a5e366b1e1b88b27ffad9998519e84923",
+    "head": "1c15deab1397e8a84f310a6f90f99de1cde5407a"
+  },
+  "bugs": [
+    {
+      "id": "identical-window-scores-zero",
+      "claim": "anchorSuggestion scores a window that already equals the suggestion as 0: when the named line already reads `return a + 1;` as suggested, it fails the LIKE check and the suggestion moves to the similar `return a + 2;` five lines down and overwrites it.",
+      "checked": "Reproduced 2026-12-13: at this head anchorSuggestion([\"function f(a) {\", \"  return a + 1;\", \"}\", \"function g(a) {\", \"  return a + 2;\", \"}\"], 2, 2, \"  return a + 1;\") returns {start: 5, end: 5}. Fixed in e59e0cf with the regression test \"a suggestion lands on the lines it rewrites, not the line the model named, and is dropped when nothing near is alike\".",
+      "at": [
+        {
+          "file": "src/summary.ts",
+          "lines": [
+            349,
+            365
+          ]
+        }
+      ],
+      "match": [
+        "(already|identical|equal|same)[^.]{0,80}(scor|rank)[^.]{0,40}(0|zero|lowest|least)",
+        "(scor|rank)[^.]{0,40}(0|zero)[^.]{0,80}(already|identical|equal|match)",
+        "already (reads|matches|equals|contains)[^.]{0,80}(moves?|relocat|another line|nearby|overwrit)"
+      ]
+    }
+  ],
+  "note": "The head is on main."
+}

@@ -37,3 +37,10 @@ test("the AI SDK's status and body count, on the error or on the last retry", ()
   expect(explainFailure(failureText(Object.assign(new Error("Failed after 3 attempts"), { lastError: { statusCode: 529 } })))).toContain("outage");
   expect(failureText(new Error("plain"))).toBe("plain");
 });
+
+test("a local model that cannot call tools, is not installed, or has no server says which", () => {
+  expect(explainFailure("Model response did not contain a tool call even though tool choice was required.", "ollama", true)).toContain("SHEPHERD_MODEL to a larger model that supports tool calling");
+  expect(explainFailure('registry.ollama.ai/library/gemma3 does not support tools', "ollama")).toContain("supports tool calling");
+  expect(explainFailure("model 'nope:1b' not found", "ollama", true)).toContain("`ollama list`");
+  expect(explainFailure("Failed after 3 attempts. Last error: AI_APICallError: Cannot connect to API: ECONNREFUSED", "ollama")).toContain("`ollama serve`");
+});

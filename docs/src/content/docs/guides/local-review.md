@@ -106,6 +106,7 @@ Local mode never reports a change as merge-ready. Merge readiness belongs to the
 - **Findings**: each prints with the same [brief](/shepherd/guides/pull-requests/#inline-comments) a pull request comment carries, so you can hand it to your agent.
 - **Severity**: a broken `refuse` or `escalate` rule prints as a finding with its rule id. A broken `note` rule prints marked `(not blocking)` and leaves the exit code alone.
 - **Model**: `SHEPHERD_MODEL`, else the model in the default branch's `.shepherd/config.yml`, with that provider's key. The reviewer's other settings, such as `guard` and `pricing`, come from the same file.
+- **On your own machine**: `SHEPHERD_MODEL=ollama/qwen3.8 shepherd local review` reviews with a model Ollama serves, with no key. With `OLLAMA_BASE_URL` unset or local, the change goes to no model provider; a remote `OLLAMA_BASE_URL` receives it (`OLLAMA_HOST` is not read), and telemetry, when you configure it, still exports. The model must call tools: in trials a 4B Qwen found a planted bug, and a 0.6B one could not run a review.
 - **What the model sees**: the diff, the names of files that call or test the code you changed, and any file in the repository that `.gitignore` doesn't exclude. If the diff adds a credential, Shepherd reports it and calls no model.
 
 | Exit code | Meaning |

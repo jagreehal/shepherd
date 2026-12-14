@@ -70,7 +70,7 @@ Your personal file (`~/.config/shepherd/lenses.yml`, `--global`) fills only name
 
 ## Choose models from measurements
 
-Pick a ladder from eval scores. [`shepherd eval`](/shepherd/contributing/evaluation/) runs each configuration several times over the same cases and names the cheapest one whose held-out recall and precision sit within noise of the best. Measure before you move a role down a rung.
+Pick a ladder from eval scores. [`shepherd eval`](/shepherd/contributing/evaluation/) runs each configuration several times over the same cases and names the cheapest one whose held-out recall and precision sit within a 0.05 policy tolerance of the best: a gap the team accepts for a cheaper run, not a measured noise level, so read the intervals it prints. Measure before you move a role down a rung.
 
 ## Write model ids
 

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { useSettings } from "./config.ts";
 import { Pricing } from "./policy.ts";
 import { dropBlankProviderEnv } from "./env.ts";
-import { anthropicBaseURL, apiKeyFor, keySource, languageModel, maxOutputTokens, missingLines, DEFAULT_GUARD, guardRules, parseModelId, policyPrice, reasoningEffort, reviewWithTools, summarizeRun, timeoutMs } from "./llm.ts";
+import { anthropicBaseURL, apiKeyFor, keySource, languageModel, maxOutputTokens, missingLines, DEFAULT_GUARD, guardRules, ollamaBaseURL, ollamaClient, parseModelId, policyPrice, reasoningEffort, reviewWithTools, summarizeRun, timeoutMs } from "./llm.ts";
 
 const Verdict = z.object({ verdict: z.enum(["APPROVE", "REFUSE", "ESCALATE"]), reasoning: z.string() });
 
@@ -40,6 +40,7 @@ describe("model ids", () => {
     expect(parseModelId("groq:openai/gpt-oss-120b")).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
     expect(parseModelId("mistral:mistral-small-latest")).toEqual({ provider: "mistral", model: "mistral-small-latest" });
     expect(parseModelId("deepseek:deepseek-flash")).toEqual({ provider: "deepseek", model: "deepseek-flash" });
+    expect(parseModelId("ollama/qwen3.8:latest")).toEqual({ provider: "ollama", model: "qwen3.8:latest" }); // the tag's colon stays in the model
     expect(parseModelId("claude-opus-5")).toEqual({ provider: "anthropic", model: "claude-opus-5" });
     expect(parseModelId("qwen3.8-max")).toEqual({ provider: "anthropic", model: "qwen3.8-max" });
     // provider/model, the form OpenCode and models.dev use, splits at the first slash
@@ -61,6 +62,51 @@ describe("model ids", () => {
     expect(keySource("bedrock/minimax.minimax-m2.5", { AWS_BEARER_TOKEN_BEDROCK: "bt" })).toBe("key from AWS_BEARER_TOKEN_BEDROCK");
     expect(keySource("bedrock/minimax.minimax-m2.5", {})).toBe("AWS credential chain");
     expect(keySource("groq/openai/gpt-oss-120b", {})).toBe("no key: set GROQ_API_KEY");
+    expect(keySource("ollama/qwen3.8", {})).toBe("no key needed, Ollama at http://127.0.0.1:11434");
+    expect(keySource("ollama/qwen3.8", { OLLAMA_API_KEY: "k" })).toBe("key from OLLAMA_API_KEY");
+    expect(keySource("ollama/qwen3.8", { OLLAMA_BASE_URL: "https://user:secret@gpu-box:9000/v1?token=t2" })).toBe("no key needed, Ollama at https://gpu-box:9000/v1");
+    expect(keySource("ollama/qwen3.8", { OLLAMA_BASE_URL: "secret-host:9000?token=t2" })).not.toContain("t2");
+  });
+
+  test("ollamaClient keeps OLLAMA_BASE_URL's query parameters on every request", async () => {
+    const seen: string[] = [];
+
+    const client = ollamaClient("https://proxy.example/ollama?route=gpu&token=t", async (input) => {
+      seen.push(String(input));
+
+      return new Response("{}");
+    });
+
+    expect(client.baseURL).toBe("https://proxy.example/ollama");
+    await client.fetch(`${client.baseURL}/api/chat`);
+    expect(seen).toEqual(["https://proxy.example/ollama/api/chat?route=gpu&token=t"]);
+  });
+
+  test("Ollama forwards repeated query parameters and preserves a trailing slash in a value", async () => {
+    const base = ollamaBaseURL({ OLLAMA_BASE_URL: "https://proxy.example/ollama?route=gpu&route=cpu&prefix=/models/" });
+    const seen: URL[] = [];
+
+    const client = ollamaClient(base, async (input) => {
+      seen.push(new URL(String(input)));
+
+      return new Response("{}");
+    });
+
+    await client.fetch(`${client.baseURL}/api/chat`);
+
+    expect([...seen[0]!.searchParams]).toEqual([["route", "gpu"], ["route", "cpu"], ["prefix", "/models/"]]);
+  });
+
+  test("ollamaBaseURL takes OLLAMA_BASE_URL as written, and never reads OLLAMA_HOST", () => {
+    expect(ollamaBaseURL({})).toBe("http://127.0.0.1:11434");
+    expect(ollamaBaseURL({ OLLAMA_BASE_URL: "http://gpu-box:9000/" })).toBe("http://gpu-box:9000");
+    expect(ollamaBaseURL({ OLLAMA_BASE_URL: "https://ollama.com" })).toBe("https://ollama.com");
+    // OLLAMA_HOST is the ollama command's setting: exporting it for that command must not redirect a review.
+    expect(ollamaBaseURL({ OLLAMA_HOST: "gpu-box:9000" })).toBe("http://127.0.0.1:11434");
+  });
+
+  test("ollamaBaseURL refuses anything but a full http(s) URL, with what to write instead", () => {
+    for (const bad of ["gpu-box:9000", ":11434", "ftp://gpu-box", '"http://127.0.0.1:11434"']) expect(() => ollamaBaseURL({ OLLAMA_BASE_URL: bad })).toThrow("OLLAMA_BASE_URL must be a full http(s) URL");
   });
 
   test("ANTHROPIC_BASE_URL keeps working in the Anthropic SDK's form, without /v1", () => {

@@ -221,6 +221,171 @@ describe("skill pack", () => {
     test("triage resolves only what is fixed and pins the behaviour it changes", () => {
       expect(triage).toContain("**Resolve only what is fixed.**");
       expect(triage).toContain("**Pin behaviour you change.** A fix that changes behaviour adds or updates a test that fails without it.");
+      expect(triage).toContain("`shepherd pin --commit <sha> --expect <text> -- <test command>`");
+      expect(triage).toContain("Leave the thread open until it is pinned.");
+      expect(read("shepherd/SKILL.md")).toContain("`shepherd pin --commit <commit> --expect <expect> -- <command>` yourself");
+      expect(read("shepherd/SKILL.md")).toContain("Check each pin before its thread resolves or its fix is pushed");
+      expect(triage).toContain("commit a behaviour fix but push nothing and leave its thread open");
+      expect(triage).toContain("shepherd pin --before <snapshot> --expect <text> -- <test command>");
+      expect(triage).toContain("Then run `shepherd pin --drop <snapshot>`, whether the fix pinned, failed or was given up");
+      expect(read("shepherd/SKILL.md")).toContain("that has no entry at all holds back everything after it");
+      expect(read("shepherd/SKILL.md")).toContain("so the thread check runs before anything publishes");
+      expect(read("shepherd/SKILL.md")).toContain("The same check covers every push in the loop, by any runner or by you");
+      expect(read("shepherd/SKILL.md")).toContain("on anyone else's PR run none, accept no pin, and push no commit that has one");
+      expect(triage).toContain("run it only on a PR by the logged-in user");
+      expect(triage).toContain("never the test's name or a runner's generic `Expected: true`");
+      expect(read("shepherd/SKILL.md")).toContain("shepherd pin --commit <push_sha> --revert <commit> --expect <expect> -- <command>");
+      expect(read("shepherd/SKILL.md")).toContain("the push waits on a recheck of the head being pushed");
+      expect(read("shepherd/SKILL.md")).toContain("every time `push_sha` changes, for any reason, the recheck runs again on the new one");
+      expect(read("shepherd/SKILL.md")).toContain("run the recheck above on the new `push_sha`, and only then hand over again");
+      expect(triage).toContain("Report in `thread_state` how every thread one of your commits fixes read when you fixed it");
+      expect(read("shepherd/SKILL.md")).toContain("lower `push_sha` to that fix's parent");
+      expect(triage).toContain("when its `count` differs from the entry's `comments`, or its `last_comment` or `edited` from the thread's `thread_state` entry, or it is not `complete`, push nothing");
+      expect(triage).toContain("comments: .comments.totalCount, last_comment: .comments.nodes[-1].id");
+      expect(triage).toContain("count: .comments.totalCount, last_comment: .comments.nodes[-1].id");
+      expect(triage).toContain("edited: ([.comments.nodes[].updatedAt] | max)"); // an edited instruction is a changed thread
+      expect(triage).toContain("So does an `edited` newer than the thread's `thread_state` entry");
+      expect(read("ci-repair/SKILL.md")).toContain("As a sub-step, the check after this list replaces this one");
+      expect(read("ci-repair/SKILL.md")).toContain("update-branch -f expected_head_sha=<HEAD>");
+      expect(read("ci-repair/SKILL.md")).toContain("A refused push means someone else pushed: stop and report it, and never fetch and push again.");
+      expect(read("ci-repair/SKILL.md")).toContain("the update is this run's one write");
+      expect(read("ci-repair/SKILL.md")).toContain("As a sub-step, push nothing: report the commit in `repair.commit_sha` and its `repair.pin`");
+      expect(read("shepherd/SKILL.md")).toContain("A repair comes back committed, not pushed: check `repair.pin`");
+      expect(read("shepherd/SKILL.md")).toContain("Check the whole result before anything is pushed");
+      expect(read("shepherd/SKILL.md")).toContain("Read its diff as a `\"status\": \"none\"` entry under the pin check");
+      expect(read("ci-repair/SKILL.md")).toContain("Fetch the PR's tip as `git fetch -q origin pull/<number>/head`");
+      expect(read("shepherd/SKILL.md")).toContain("`Shepherd: triage`, `Shepherd: simplify` or `Shepherd: ci-repair` holds an interrupted run's unpushed commits: park them as Step 2b does");
+      expect(read("shepherd/SKILL.md")).toContain("At every handoff local HEAD is the PR's head on GitHub");
+      expect(read("shepherd/SKILL.md")).toContain("`git update-ref refs/shepherd/parked/<stage>-<sha> HEAD`");
+      expect(read("shepherd/SKILL.md")).not.toContain("refs/shepherd/parked/<round>"); // one name per round let a second park overwrite the first
+      expect(triage).toContain("a sub-step commits and pushes nothing");
+      expect(triage).toContain("so a missing entry always means a forgotten pin");
+      expect(read("shepherd/SKILL.md")).toContain("when a person has joined any of them since, or edited a comment in one, it pushes nothing");
+    });
+
+    test("every push goes through one procedure, so a fix to it reaches every skill", () => {
+      const push = read("shepherd/references/push.md");
+      const pushLines = readFileSync(path.join(SKILLS, "shepherd/references/push.md"), "utf8").split("\n"); // read() joins lines
+
+      // One leased command, with every flag that stops configuration changing what it publishes.
+      expect(push).toContain("GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git push --no-recurse-submodules --no-follow-tags --force-with-lease=refs/heads/<branch>:<expected> origin <sha>:refs/heads/<branch>");
+      // The lease value is the head the commits were made on, and the commit must extend it.
+      expect(push).toContain("`GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git merge-base --is-ancestor <expected> <sha>` must succeed");
+      expect(push).toContain("Never use a head read later as `<expected>`");
+      // The destination is checked by its push URLs, host included, and a fork's branch gets no push.
+      expect(push).toContain("Every line of `git remote get-url --push --all origin` must name the host of the PR's `url` and `<headRepositoryOwner.login>/<headRepository.name>` on it");
+      expect(push).toContain("must say `isCrossRepository: false`");
+
+      // Submodule state is pointers and .gitmodules together, compared as one unit against one commit: a pointer
+      // is only fetchable from the URL beside it. Read with ls-tree, which prints whole hashes and hides no entry.
+      expect(push).toContain("git ls-tree -r --full-tree <commit>");
+      expect(push).toContain("Compare a state as one unit, never entry by entry");
+      // Every commit the push publishes is checked, not just the last: a change undone in a later commit still publishes.
+      expect(push).toContain("rev-list <expected>..<sha> --not <base commits>`");
+      // Judged per commit from its own parents: a shared state is not enough, or a later commit can undo a base merge.
+      expect(push).toContain("an ordinary commit keeps its first parent's state exactly");
+      expect(push).toContain("an ordinary commit that puts back the state from before a base merge undoes the base's submodule update, and is refused");
+
+      // Replace refs and grafts rewrite history; every history-reading git command in the procedure switches both off.
+      for (const line of pushLines.filter((l) => /git (merge-base|ls-tree|rev-list|push) /.test(l))) expect(line).toContain("GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git ");
+
+      expect(read("shepherd/SKILL.md")).toContain("`GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git rev-list H(r).0..<push_sha>`");
+      // Only a push GitHub confirms counts: an unconfirmed one resolves nothing and records no head.
+      expect(push).toContain("the push is **unconfirmed**");
+      expect(triage).toContain("A thread a commit fixes resolves only after that procedure confirms the push");
+      expect(triage).not.toContain("git status -sb` shows nothing ahead");
+      expect(read("shepherd/SKILL.md")).toContain("Only a confirmed push moves a recorded head or lets a thread resolve");
+      expect(push).toContain("answers `identical` or `ahead`");
+
+      // GitHub sees hashes only: a branch like topic#42 or a path with # would be cut at the fragment.
+      for (const line of pushLines.filter((l) => /gh api .*repos\//.test(l))) expect(line).not.toMatch(/<base>|<path>|<branch>/);
+
+      // Every GitHub call names the PR's host and repository: gh's defaults can reach a same-named repository elsewhere.
+      for (const line of pushLines.filter((l) => /gh (pr view|api) /.test(l))) expect(line).toMatch(/-R <host>\/<owner>\/<repo>|--hostname <host>/);
+
+      expect(push).not.toMatch(/git rev-parse origin\/<base>|git diff --raw/);
+      expect(push).toContain("Stop and report it; never fetch and push again");
+      expect(push).toContain("an earlier attempt landed and only its reply was lost"); // a refusal never reports a commit that is already on the branch as someone else's push
+      expect(push).not.toContain("git ls-remote origin");
+      // Which commits need a pin is counted from the head triage was handed, never a ref read through the fetch URL.
+      expect(read("shepherd/SKILL.md")).not.toContain("origin/<branch>..<push_sha>"); // reads the fetch URL, which can differ from where the push went
+
+      for (const rel of ["triage/SKILL.md", "ci-repair/SKILL.md", "shepherd/SKILL.md", "shepherd/references/dispatch.md"]) {
+        const text = read(rel);
+
+        expect(text).toContain("references/push.md");
+        expect(text).not.toContain("git push "); // a second copy of the command drifts from the first
+      }
+
+      // A sub-step pushes nothing it wrote, a resolved conflict included: shepherd checks the whole result first.
+      expect(read("ci-repair/SKILL.md")).toContain("As a sub-step, push nothing: report it in `base_update.commit_sha`");
+      expect(read("ci-repair/SKILL.md")).toContain('"commit_sha": null},');
+      expect(read("shepherd/SKILL.md")).toContain("A base conflict ci-repair resolved also comes back committed, not pushed, in `base_update.commit_sha`");
+      // Recovery reads the branch's own line: a base merge brings the base's commits, which carry no trailer.
+      expect(read("shepherd/SKILL.md")).toContain("`GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git rev-list --first-parent H0..HEAD`");
+    });
+
+    test("every gh command after a skill's first read names the PR's host and repository", () => {
+      for (const rel of ["shepherd/SKILL.md", "triage/SKILL.md", "ci-repair/SKILL.md"]) {
+        const lines = readFileSync(path.join(SKILLS, rel), "utf8").split("\n");
+        // A command, not a mention in prose: gh, a subcommand, then an argument.
+        const commands = lines.filter((l) => /gh (api|pr \w+|run \w+)\s+\S/.test(l) && !/gh pr (view (\[<number>\] )?--json number,url|create)/.test(l));
+
+        expect(commands.length).toBeGreaterThan(3);
+
+        for (const line of commands) expect(line).toMatch(/gh api --hostname <host>|gh (pr|run) \w+ -R <host>\/<owner>\/<repo>/);
+
+        expect(read(rel)).not.toContain("{owner}/{repo}"); // gh fills those from the local remote
+      }
+    });
+
+    test("runner briefs do not forbid the exact-head lease required by the push steps", () => {
+      const contradiction = read("shepherd/references/dispatch.md").match(/Never push with `--force`, `--force-with-lease` or `--no-verify`\./);
+
+      expect(contradiction?.[0]).toBeUndefined();
+    });
+
+    test("submodule pointer lookup names the PR server explicitly", () => {
+      const push = readFileSync(path.join(SKILLS, "shepherd/references/push.md"), "utf8");
+      const lookup = push.split("\n").find((line) => line.includes("/compare/<parent>...<base tip>"));
+
+      expect(lookup).toMatch(/--hostname\b|https:\/\//);
+    });
+
+    test("CI base updates name the PR server explicitly", () => {
+      const ci = readFileSync(path.join(SKILLS, "ci-repair/SKILL.md"), "utf8");
+      const command = ci.split("\n").find((line) => line.includes("/update-branch") && line.includes("gh api"));
+
+      expect(command).toMatch(/--hostname\b|https:\/\//);
+    });
+
+    test("the gate draft check stays on its own bullet", () => {
+      const loop = readFileSync(path.join(SKILLS, "shepherd", "SKILL.md"), "utf8");
+
+      expect(loop).toMatch(/^- `headRefOid != H2`: someone pushed under you\. Skip; the next iteration re-baselines\.$/m);
+      expect(loop).toMatch(/^- Draft: mark ready; the review skips drafts/m);
+    });
+
+    test("the head diagram does not push a simplify commit just because files changed", () => {
+      const loop = readFileSync(path.join(SKILLS, "shepherd", "SKILL.md"), "utf8");
+
+      // Step 2c parks a simplify commit that changes behaviour. The diagram is the flow an agent follows.
+      expect(loop).not.toContain("commit + push if it changed files");
+      expect(loop).toContain("push it as `references/push.md` says when it changes no behaviour, otherwise park it");
+    });
+
+    test("ci-repair's push-mode table does not tell a sub-step to push the repair", () => {
+      const ci = readFileSync(path.join(SKILLS, "ci-repair", "SKILL.md"), "utf8");
+      const row = ci.split("\n").find((line) => line.startsWith("| `push` |"));
+
+      expect(row).toBeDefined();
+      // Standalone push mode does push. A shepherd sub-step must not: the repair would land before shepherd checks its pin.
+      expect(Boolean(row?.includes("push") && !/sub-step|standalone/.test(row))).toBe(false);
+    });
+
+    test("a risky change waits for the user when no second model is reachable", () => {
+      expect(read("shepherd/references/dispatch.md")).toContain("An `accept` from the same model is a self-review and never applies a risky change.");
+      expect(read("shepherd/references/dispatch.md")).toContain("Accept the validator's answer only when the agent tool's own result reports the model that ran, and it differs from the runner's.");
     });
 
     test("a deferred thread fences its code, so small fixes cannot make its decision", () => {
@@ -476,6 +641,7 @@ describe("custom lenses", () => {
     expect(sharedModelProblem("bedrock:eu.amazon.nova-pro-v1:0")).toBeNull();
     expect(sharedModelProblem("smart")).toBeNull(); // a tier name
     expect(sharedModelProblem("google/gemini-3")).toContain("google/ is not one both can");
+    expect(sharedModelProblem("ollama/qwen3.8")).toContain("ollama/ runs on your machine, which GitHub Actions cannot reach");
     expect(sharedModelProblem("openai-compatible/grok-5")).toContain("not one both can");
   });
 
@@ -740,14 +906,14 @@ test("ci-repair checks out and verifies the PR's head, and reads the fix mode be
   const ci = readFileSync(path.join(SKILLS, "ci-repair", "SKILL.md"), "utf8");
   const policy = ci.indexOf("## Step 2: Read the policy");
 
-  expect(ci).toContain("gh pr checkout <number>");
+  expect(ci).toContain("gh pr checkout -R <host>/<owner>/<repo> <number>");
   expect(ci).toContain("git status --porcelain");
   expect(ci).toContain("`headRefOid`");
 
   // Policy comes before the first remote change: the branch update, a merge, a push, a rerun.
-  for (const mutation of ["gh pr update-branch", "git merge --no-commit", "gh run rerun"]) expect(policy).toBeLessThan(ci.indexOf(mutation));
+  for (const mutation of ["update-branch -f expected_head_sha", "git merge --no-commit", "gh run rerun"]) expect(policy).toBeLessThan(ci.indexOf(mutation));
 
-  expect(ci).toContain("under `fixes.mode: push`: run `gh pr update-branch");
+  expect(ci).toContain("under `fixes.mode: push`: merge the base on GitHub");
   expect(ci).toContain("A risky fix needs a second model first.");
   expect(ci).toContain('"validation_requests"');
 });

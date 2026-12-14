@@ -12,6 +12,10 @@ const OUTAGE = "A provider outage, not this PR: rerun with `/gate`";
 
 const MODEL = "The provider does not serve this model: check `model` in .shepherd/gate.yml";
 
+const TOOLS = "The model did not call the review's tools, which every review needs: use a larger model that supports tool calling";
+
+const UNREACHABLE = "Nothing answered at the provider's address: check the network, or for an ollama/ model that `ollama serve` is running at OLLAMA_BASE_URL (default http://127.0.0.1:11434)";
+
 const WINDOW = "The prompt exceeds the model's context window: use a model with a longer one, or a human reviews this PR";
 
 // The same remedies for `shepherd local review`, which has no PR and no `/gate` comment.
@@ -19,28 +23,31 @@ const LOCAL = new Map([
   [AUTH, "The provider refused the key: `shepherd gate config` shows which key is set"],
   [RATE, "Rate limited: review again once it clears, or raise the provider's limit"],
   [OUTAGE, "A provider outage: review again later, or set SHEPHERD_MODEL to another provider's model"],
-  [MODEL, "The provider does not serve this model: check SHEPHERD_MODEL, or `model` in .shepherd/config.yml"],
+  [MODEL, "The provider does not serve this model: check SHEPHERD_MODEL, or `model` in .shepherd/config.yml (for ollama/, `ollama list` names what is installed)"],
   [WINDOW, "The prompt exceeds the model's context window: use a model with a longer one, or review less with --base"],
+  [TOOLS, "The model did not call the review's tools, which every review needs: set SHEPHERD_MODEL to a larger model that supports tool calling"],
 ]);
 
 // Provider wordings, lowercase, most specific remedy first. They come ahead of the status code: billing errors often
 // arrive as a 401 or 429.
-const SPECIFIC: [string, string[]][] = [
+const SPECIFIC: [string, (string | RegExp)[]][] = [
   [BILLING, ["creditserror", "freeusagelimiterror", "insufficient balance", "insufficient credits", "insufficient account funds", "no credits remaining", "out of credits", "credit balance is too low", "used all available credits", "requires more credits", "spending cap", "spending limit", "key limit exceeded", "check your plan and billing", "free_tier_requests", "specified api usage limits", "free usage exceeded"]],
   ["A plan's usage window ran out: wait for it to reset or raise the limit", ["usage limit has been reached", "hit your usage limit", "usage limit reached", "usage limit exceeded"]],
   ["The router's data policy or guardrails exclude every provider of this model: widen them or pick another model", ["no endpoints available matching"]],
-  [MODEL, ["model not found", "model_not_found", "modelnotfound", "does not exist or you do not have access"]],
+  [MODEL, ["model not found", "model_not_found", "modelnotfound", "does not exist or you do not have access", /model '[^']+' not found/]],
+  [TOOLS, ["did not contain a tool call", "does not support tools"]],
   [WINDOW, ["prompt is too long", "exceeds context window", "maximum context length", "context_length_exceeded"]],
 ];
 
 // Read when no status code settled it. "rate limit" needs its separator, which keeps `x-ratelimit-*` headers out.
-const GENERAL: [string, string[]][] = [
+const GENERAL: [string, (string | RegExp)[]][] = [
   [AUTH, ["user not found", "invalid authentication", "no auth credentials", "invalid api key", "invalid_api_key"]],
   [RATE, ["rate limit", "rate_limit", "resource_exhausted", "insufficient_quota", "exceeded your current quota"]],
   [OUTAGE, ["overloaded", "provider_unavailable", "model is at capacity"]],
+  [UNREACHABLE, ["cannot connect to api", "econnrefused"]],
 ];
 
-const matching = (table: [string, string[]][], text: string) => table.find(([, says]) => says.some((s) => text.includes(s)))?.[0];
+const matching = (table: [string, (string | RegExp)[]][], text: string) => table.find(([, says]) => says.some((s) => (s instanceof RegExp ? s.test(text) : text.includes(s))))?.[0];
 
 /** The remedy for a status code written beside its key, so a commit SHA holding "429" is no rate limit. */
 function byStatus(text: string): string | undefined {

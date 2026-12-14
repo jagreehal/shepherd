@@ -61,6 +61,7 @@ These commands capture and check a [local review](/shepherd/guides/local-review/
 | `shepherd local review [--base <ref>] [--json] [--timeout <seconds>]` | One review of the change by `SHEPHERD_MODEL`, else the repository's configured model, with no PR and no coding agent, under the `REVIEW.md` files and team rule packs committed at `HEAD`; prints each finding and each broken `note` rule, exits 1 when there are findings and 2 when the review could not run |
 | `shepherd local demo [<dir>]` | Create the planted-bug demonstration repository |
 | `shepherd acceptance <suggest\|local> [--pr <n>] -- <agent-command>...` | Run an agent and check its writes against the mode |
+| `shepherd pin [--commit <sha> [--revert <fix>]] [--before <tree>] --expect <text> [--timeout <seconds>] -- <test-command>...` | Check a fix's test fails without its code, for the reason `<text>` names, and passes with it. `<text>` is the assertion's own message, written once in the change's test files: a third run changes it there and must see the failure change with it, so a hook or setup that fails the same way never counts. `--before` sets the baseline: a commit, a tree, or a snapshot. `--revert <fix>` checks one earlier fix on the `--commit` head, taking only that fix's diff out for the red run (`unchecked` when that conflicts with later commits). The assertion's message must sit in a test body, not a hook. `shepherd pin --snapshot` copies the working tree, byte for byte, to a temp directory and prints its path, to take just before an uncommitted fix; `shepherd pin --drop <snapshot>` deletes it |
 
 A `complete` local record proves the review covered the captured ranges. It doesn't establish that the reviewer found each defect: `shepherd eval` measures that. An edit invalidates the matching receipt.
 
@@ -71,7 +72,7 @@ These commands measure how well reviews find bugs. Find the command in the first
 | Command | What it does |
 | --- | --- |
 | `shepherd eval run <cases-dir> --config <label> -- <agent-command>...` | Review each case in a fresh clone of its head and keep each run; `--repeat <n>`, `--out <dir>`; `{base}` and `{head}` in the command are filled in |
-| `shepherd eval score <runs-dir>` | Recall, precision, false positives and duplicates per configuration, development and held-out apart, and the cheapest configuration within noise of the best; `--cases <dir>`, `--json` |
+| `shepherd eval score <runs-dir>` | Recall, precision, false positives and duplicates per configuration, development and held-out apart, and the cheapest configuration within a 0.05 policy tolerance of the best (a gap the team accepts, not a measured noise level); `--cases <dir>`, `--json` |
 
 See [Measure review accuracy](/shepherd/contributing/evaluation/).
 
@@ -94,6 +95,7 @@ Scripts can rely on these exit codes:
 
 - **`shepherd config validate`**: exits non-zero for invalid policy.
 - **`shepherd acceptance`**: exits 1 if the run broke its mode, and 2 if the agent didn't finish.
+- **`shepherd pin`**: exits 0 when the test pins the change, 1 when it does not (it passes without the change, or fails with it), and 2 when nothing was proved: a crash, a timeout, a command that did not start, a red run that never printed `--expect`'s text, or a bad ref. It runs your test command in two throwaway copies of the commit (checked out with that commit's own `.gitattributes`; needs git 2.41 or later) or of the working tree's bytes, each with its own copy of `node_modules`, keeping symlinks and file modes. It runs from the directory you start it in, inside each copy, and paths into your checkout in its arguments and environment point at the copy. A test writing a regular file never reaches your checkout. A link inside `node_modules` that points into the checkout (a workspace package) leads into the copy; any symlink that points outside the repository still leads there. Only a test file the change adds or edits counts; deleting one proves nothing.
 
 A successful CLI invocation doesn't mean the pull request is ready to merge. Read the JSON result fields instead.
 

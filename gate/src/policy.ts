@@ -7,7 +7,7 @@ import path from "node:path";
 import { LineCounter, isNode, parse as parseYaml, parseDocument, visit } from "yaml";
 import { z } from "zod";
 import { FamiliarityPolicySchema, stripDiffPath } from "./familiarity.ts";
-import { gitSafe } from "./git-safe.ts";
+import { gitEnv, gitSafe } from "./git-safe.ts";
 import { TimedOut, TRUSTED_ASSOCIATIONS, callTimeout, type LinkedIssue } from "./github.ts";
 import { houseRulesPrompt, type HouseRule } from "./house-rules.ts";
 import { StoriesPolicySchema } from "./stories.ts";
@@ -188,7 +188,7 @@ export function readTrusted(repoRoot: string, rel: string, ref = "origin/HEAD"):
 
   if (local && existsSync(local)) return readFileSync(local, "utf8");
   const safe = gitSafe(repoRoot);
-  const git = (args: string[]) => execFileSync("git", [...safe, "-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() });
+  const git = (args: string[]) => execFileSync("git", [...safe, "-C", repoRoot, ...args], { env: gitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: callTimeout() });
   let refExists = false;
 
   try {

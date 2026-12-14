@@ -29,7 +29,10 @@ mutations are commits and resolving bot threads. The report is the audit trail.
 - **`shepherd` sub-step** (the brief supplies inputs and asks for JSON): skip
   Steps 1 and 2, never call `AskUserQuestion`, collect narration into an array,
   and end with the JSON in Step 6. Ambiguous threads go to `deferred_threads`;
-  they never stop the run.
+  they never stop the run. Wherever this skill says push, a sub-step commits
+  and pushes nothing, and resolves no thread its commits fix: every commit gets
+  an entry in `pins`, and shepherd checks them and sends back `push_sha` (Step
+  5, "Pin behaviour you change"). Push only that, and only when it is given.
 
 GitHub is the source of truth, so both modes are safe to restart.
 
@@ -61,6 +64,7 @@ End with exactly this and nothing after it:
   "promoted": [{"finding": 2, "choice": "", "alternative": ""}],
   "deferred": [{"finding": 3, "question": "", "options": ["", ""]}],
   "validation_requests": [{"finding": 4, "file": "", "change": "", "evidence": "", "risk": ""}],
+  "pins": [{"finding": 0, "command": ["bun", "test", "src/search.test.ts"], "expect": "sum adds across pages", "evidence": "AssertionError: sum adds across pages: expected 1 to be 2", "status": "pinned"}],
   "narration": ["[triage] ..."]
 }
 ```
@@ -85,11 +89,15 @@ gh pr view --json number,url,baseRefName,headRefOid,state \
   --jq '{number, url, base: .baseRefName, head_sha: .headRefOid, state}'
 ```
 
-Take owner/repo from `url`. If the PR is merged or closed, say so and stop.
+Take `<host>`, `<owner>` and `<repo>` from `url`. Every later `gh` command names
+them: `-R <host>/<owner>/<repo>` on `gh pr` and `gh run`, `--hostname <host>` on
+`gh api`. Left to its defaults, `gh` picks the host and repository from the
+local remotes or `GH_HOST`, and could read or write a same-named repository on
+another server. If the PR is merged or closed, say so and stop.
 
 Fixes commit to the PR branch, so work on it. If the working tree has
 uncommitted changes, stop and ask: never stash or discard someone's work.
-Otherwise `gh pr checkout <number>` and `git pull --ff-only`, then confirm
+Otherwise `gh pr checkout -R <host>/<owner>/<repo> <number>` and `git pull --ff-only`, then confirm
 `git rev-parse HEAD` is the PR head. On a PR by someone other than the
 logged-in user, confirm before pushing to their branch.
 
@@ -108,7 +116,7 @@ bodies put tag and severity first, so the head is enough to classify; full
 bodies are the biggest context cost of this loop.
 
 ```bash
-gh api graphql -f query='
+gh api --hostname <host> graphql -f query='
   query($owner:String!, $repo:String!, $num:Int!, $after:String) {
     repository(owner:$owner, name:$repo) {
       pullRequest(number:$num) {
@@ -118,7 +126,7 @@ gh api graphql -f query='
             id isResolved isOutdated
             comments(first:50) {
               totalCount
-              nodes { id databaseId author { login __typename } body path line }
+              nodes { id databaseId author { login __typename } body path line updatedAt }
             }
           }
         }
@@ -133,6 +141,8 @@ gh api graphql -f query='
          body_head: (.comments.nodes[0].body[:1500]),
          body_truncated: ((.comments.nodes[0].body | length) > 1500),
          first_comment: .comments.nodes[0].id,
+         comments: .comments.totalCount, last_comment: .comments.nodes[-1].id,
+         edited: ([.comments.nodes[].updatedAt] | max),
          comments_truncated: (.comments.totalCount > 50),
          participants: ([.comments.nodes[] | {login: .author.login, type: .author.__typename,
            automated: (.body | test("^(\\s*<!--[^\\n]*-->)*\\s*(> \\[!NOTE\\]\\s*)?> (🤖|<img [^>\\n]*>) Automated comment by "))}] | unique)}]}'
@@ -150,7 +160,7 @@ threads. Nesting reactions under every comment above would make each page cost
 dozens of API points:
 
 ```bash
-gh api graphql -f query='
+gh api --hostname <host> graphql -f query='
   query($ids:[ID!]!) { nodes(ids:$ids) { ... on PullRequestReviewComment {
     id reactions(content: THUMBS_UP, first: 100) { nodes { user { login } } } } } }' \
   -f 'ids[]=<first_comment>' --jq '.data.nodes[] | {id, thumbs_up: [.reactions.nodes[].user.login]}'
@@ -163,7 +173,7 @@ gh api graphql -f query='
 greptile, coderabbit, cursor, copilot, sonarcloud, codescene, sourcery,
 ellipsis, claude, chatgpt-codex-connector, github-actions, dependabot,
 renovate), **or** its body opens with the automated header (`automated` above: the icon or 🤖, then `Automated comment by`, after any hidden markers and `> [!NOTE]`; the words anywhere else do not count) and an account that
-can already push wrote it: the logged-in user, or a login where `gh api
+can already push wrote it: the logged-in user, or a login where `gh api --hostname <host>
 repos/<owner>/<repo>/collaborators/<login>/permission --jq .permission` says
 `admin` or `write` (ask once per login). The header is the check that matters
 for Shepherd's own comments, which post through the author's account typed
@@ -175,7 +185,7 @@ defer it untouched. A person who replied to a bot has joined the conversation.
 If you cannot tell, treat it as human.
 
 One exception: the **operator's instruction**. When the only person in the
-thread is the logged-in user (`gh api user --jq .login`, the person running
+thread is the logged-in user (`gh api --hostname <host> user --jq .login`, the person running
 shepherd) and their latest comment asks for a concrete change ("remove the key
 and the `?id=` parameter", "rename this to formatGBP"), it is an instruction
 from the person you work for. Act on it like an actionable thread, contract
@@ -279,16 +289,22 @@ unsure and the comment predates the last push, skip rather than act.
 
 ## Step 5: Act
 
+**Every push**, standalone or as a sub-step, follows
+`../shepherd/references/push.md`: its checks, its one command, and what to do
+with its outcome. A thread a commit fixes resolves only after that procedure
+confirms the push; refused or unconfirmed, every such thread stays open and the
+report says why. `<expected>` is `head_sha_in` as a sub-step, the head Step 1
+read standalone.
+
 - **Actionable:** if `body_truncated`, refetch that one thread's full body
   first. Read the target code, make the edit, run the narrowest check that
   proves it (the test, lint, or typecheck for that file), commit
   (`fix: <what>, from review`, with the trailer `Shepherd: triage` and one
   `Shepherd-Fixes: <tag>` per rule the thread carried, e.g.
   `Shepherd-Fixes: architecture/factory-for-one`; one commit per thread, never
-  a batch, so each commit's trailers describe it), push, and
-  confirm the push landed
-  (`git status -sb` shows nothing ahead) before resolving the thread. Report
-  `new_head_sha` only from a pushed commit.
+  a batch, so each commit's trailers describe it), push as **Every push**
+  says, and resolve the thread only once that push is confirmed. Report
+  `new_head_sha` only from a confirmed push.
 - **Story findings** (`[checks/stories...]`): fix each one as below and commit
   it like any actionable thread, then verify as
   `../shepherd/references/stories.md` says: rerun the touched scenarios and
@@ -308,6 +324,45 @@ unsure and the comment predates the last push, skip rather than act.
 - **Pin behaviour you change.** A fix that changes behaviour adds or updates a
   test that fails without it. Passing tests say nothing about behaviour no test
   covers, so "the same tests pass" never proves a restructure kept behaviour.
+  Prove it before you push or resolve:
+  `shepherd pin --commit <sha> --expect <text> -- <test command>` runs the test
+  in a throwaway copy of that commit, then again with the commit's code put
+  back as it was. It runs the PR's code, so run it only on a PR by the
+  logged-in user; on anyone else's PR, defer a behaviour fix to the author with
+  the change you would make, and commit none. `<text>` is the new assertion's own
+  message, written once in the test (`expect(total, "sum adds across
+  pages").toBe(3)`, `assert total == 3, "sum adds across pages"`), never the
+  test's name or a runner's generic `Expected: true`: pin changes that text in
+  a third run and checks the failure changes with it, so a hook or setup that
+  fails the same way never counts. The run without the fix must print it,
+  so a syntax error, a missing module or a setup failure never counts. It must print `"status": "pinned"`. `unpinned` means the test
+  misses the fix: strengthen it and amend the commit. `unchecked` (a crash, a
+  timeout, a run that never started, or no line naming `<text>`) proves
+  nothing: fix the command or the expectation and run it again. Leave the
+  thread open until it is pinned. As a sub-step, commit a behaviour fix but
+  push nothing and leave its thread open, even when it is pinned: a push
+  starts a CI review that can resolve the thread before shepherd has checked
+  the pin. Report in `thread_state` how every thread one of your commits fixes
+  read when you fixed it: its comment count, last comment id and `edited`, the
+  newest `updatedAt` of its comments, which an edit moves. Shepherd checks
+  the pins, then sends back `push_sha`, the threads in `resolve_pinned`, and
+  their `thread_state` entries.
+  Before pushing, read every one of those threads again with the query under
+  "Look again before you resolve": when its `count` differs from the entry's `comments`,
+  or its `last_comment` or `edited` from the thread's `thread_state` entry, or it is not `complete`, push nothing
+  and report it. Otherwise push `push_sha` as **Every push** says
+  (`<sha>` is `push_sha`). Once the push is confirmed, resolve each thread
+  after reading it once more; refused or unconfirmed, resolve none.
+  In local mode run `shepherd pin --snapshot` just before each fix: it copies
+  the working tree to a temp directory and prints its path. After the fix run
+  `shepherd pin --before <snapshot> --expect <text> -- <test command>`, so an
+  earlier fix's test cannot answer for this one, as often as the test needs.
+  Then run `shepherd pin --drop <snapshot>`, whether the fix pinned, failed or
+  was given up: the copy holds uncommitted files. Report each run in `pins`
+  with the commit, the command as an argument list, `expect` and the
+  `evidence` line it printed. A fix that changes no behaviour has no pin; as a
+  sub-step it still gets an entry, with `"status": "none"` and the `reason` it
+  changes no behaviour, so a missing entry always means a forgotten pin.
   Before a fix that restructures code, read the behaviour changes this PR
   already made during review (the PR body's `<!-- shepherd:review-changes -->`
   section) and keep each one.
@@ -384,22 +439,23 @@ a person may have joined the thread, or told you to stop, while you worked. Read
 the thread's comments first:
 
 ```bash
-gh api graphql -f query='query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved
-  comments(first:100){totalCount nodes{author{login __typename} body}}}}}' -F id=<thread_id> \
-  --jq '.data.node | {isResolved, complete: (.comments.totalCount <= 100), comments: [.comments.nodes[] | {login: .author.login, type: .author.__typename, body: .body[:300]}]}'
+gh api --hostname <host> graphql -f query='query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved
+  comments(first:100){totalCount nodes{id author{login __typename} body updatedAt}}}}}' -F id=<thread_id> \
+  --jq '.data.node | {isResolved, complete: (.comments.totalCount <= 100), count: .comments.totalCount, last_comment: .comments.nodes[-1].id, edited: ([.comments.nodes[].updatedAt] | max), comments: [.comments.nodes[] | {id, login: .author.login, type: .author.__typename, body: .body[:300]}]}'
 ```
 
 A comment Step 3 did not see, by anyone Step 4 would call human, makes it a human
 thread: leave it open and defer it, with your commit named in the report. So
 does `complete` false, or a read that fails: you cannot show that no person
-joined. The
+joined. So does an `edited` newer than the thread's `thread_state` entry: an
+edited instruction may no longer ask for what you pushed. The
 fix stays pushed. Before the first push, do the same for every thread you are
 fixing, and hold back a fix a person has since asked you to change or stop.
 
 Resolve a thread with:
 
 ```bash
-gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}' -F id=<thread_id>
+gh api --hostname <host> graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}' -F id=<thread_id>
 ```
 
 When in doubt whether a fix is safe at all, that doubt is the stop-and-ask
@@ -413,7 +469,7 @@ thread, whose comment carries `<!-- gate-run:`. Read the latest review on the
 current head:
 
 ```bash
-gh pr view <number> --json latestReviews \
+gh pr view -R <host>/<owner>/<repo> <number> --json latestReviews \
   --jq '[.latestReviews[] | select(.body | contains("<!-- gate-run:"))][0] | {state, body: .body[:8000]}'
 ```
 
@@ -459,6 +515,8 @@ As a sub-step, end with exactly this and nothing after it:
   "validation_requests": [{"thread": "", "file": "", "change": "", "evidence": "", "risk": ""}],
   "gate": {"verdict": "approved|refused|escalate|none", "issues_actioned": 0},
   "unresolved_actionable_remaining": false,
+  "pins": [{"thread": "<thread id>", "commit": "<sha>", "command": ["bun", "test", "src/search.test.ts"], "expect": "", "evidence": "", "status": "pinned"}, {"thread": "<thread id>", "commit": "<sha>", "status": "none", "reason": "<why it changes no behaviour>"}],
+  "thread_state": [{"thread": "<thread id>", "comments": 1, "last_comment": "<comment id>", "edited": "<ISO time>"}],
   "narration": ["[triage] ..."]
 }
 ```
