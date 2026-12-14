@@ -42,7 +42,7 @@ const DECLARATION = [
 
 const SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|cs|rb)$/;
 
-const TEST_FILE = /(^|\/)(__tests__\/|tests?\/)|[._-](test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.go$/;
+export const TEST_FILE = /(^|\/)(__tests__\/|tests?\/)|[._-](test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.go$/;
 
 /** The names the diff's hunk lines declare, in order of first appearance, at most MAX_SYMBOLS. */
 export function changedSymbols(diff: string): string[] {

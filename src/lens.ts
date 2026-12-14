@@ -134,6 +134,8 @@ export function sharedModelProblem(id: string): string | null {
 
   if (provider === null || SHARED_PROVIDERS.has(provider)) return null;
 
+  if (provider === "ollama") return `${id}: ollama/ runs on your machine, which GitHub Actions cannot reach. Use it for \`shepherd local review\` with SHEPHERD_MODEL=${id}, and pick a hosted model here.`;
+
   return `${id}: the loop and the gate both need to run it, and ${provider}/ is not one both can. Use ${[...SHARED_PROVIDERS].map((p) => `${p}/`).join(", ")}; or pin the loop with \`shepherd models pin loop\` and set \`model:\` in .shepherd/gate.yml separately.`;
 }
 

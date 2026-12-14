@@ -44,7 +44,7 @@ The score reports these figures:
 
 A finding is credited to a bug only when it sits near it and names the defect.
 
-The score picks the cheapest configuration within noise of the best held-out scores. It picks one only once every configuration completed the same cases the same number of times.
+The score picks the cheapest configuration within a 0.05 policy tolerance of the best held-out scores, which is a gap the team accepts for a cheaper run and not a measured noise level. It picks one only once every configuration completed the same cases the same number of times, and the held-out cases hold at least 10 bugs and one clean case. Recall and precision print with a Wilson 95% interval, so a small set shows how little it says, and false positives on clean cases print apart.
 
 ## Related resources
 

@@ -1,0 +1,32 @@
+{
+  "id": "inline-title-dash",
+  "split": "heldout",
+  "source": {
+    "repo": ".",
+    "base": "6260ae1dfa4d25a10f11cd393e3ac7d0575731b7",
+    "head": "3d01921d6ca871f4f5d294bbbb8009cec2829086"
+  },
+  "bugs": [
+    {
+      "id": "title-missed-at-spaced-dash",
+      "claim": "inlineBody ends a title only at . ! ? ; or : so \"Remove division-by-zero error – divide(1,0) now returns Infinity ...\" never splits at the spaced dash, its first clause runs past 100 characters, and the comment posts with no title.",
+      "checked": "Reproduced 2026-12-13: the regression test \"a line comment opens with its grade and a short title, and drops the file:line its anchor already shows\" from ac77aa4 fails at this head on that body and passes at ac77aa4.",
+      "at": [
+        {
+          "file": "gate/src/inline.ts",
+          "lines": [
+            91,
+            99
+          ]
+        }
+      ],
+      "match": [
+        "(spaced|en|em) ?dash",
+        "(–|—)[^.]{0,60}(title|split|clause)",
+        "(no|missing|without|drops?( the)?) title",
+        "title[^.]{0,60}(over|past|longer than|exceeds) 100"
+      ]
+    }
+  ],
+  "note": "The head is on main."
+}

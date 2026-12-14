@@ -1,0 +1,78 @@
+{
+  "id": "review-md-literal-blocks",
+  "split": "heldout",
+  "source": {
+    "repo": ".",
+    "base": "0648cefa6794993d3813411c66c73f1d5ef74309",
+    "head": "2793adfc5781da537c8f73c4e4c998310e793456"
+  },
+  "bugs": [
+    {
+      "id": "tag-in-prose-opens-literal",
+      "claim": "literalLines opens a literal block on `<!--` or `<pre|script|style|textarea>` anywhere in a line: the sentence \"Flag raw <pre> output.\" opens a block that never closes, so every later line is literal and the @ includes after it are ignored.",
+      "checked": "Reproduced 2026-12-13: the regression test \"a tag or comment named in a sentence leaves the includes after it\" from e59e0cf fails at this head for all three sentences and passes at e59e0cf.",
+      "at": [
+        {
+          "file": "gate/src/review-md.ts",
+          "lines": [
+            133,
+            140
+          ]
+        }
+      ],
+      "match": [
+        "(<pre>|<script>|<style>|<textarea>|<!--|html (tag|comment))[^.]{0,100}(prose|sentence|mid-line|middle of (a|the) line|anywhere (in|on) (a|the) line)",
+        "(prose|sentence|mid-line|anywhere in the line)[^.]{0,100}(opens?|starts?) (a )?literal",
+        "literal block[^.]{0,80}(never closes|swallow|rest of the file|every later line)"
+      ]
+    },
+    {
+      "id": "stray-backtick-hides-links",
+      "claim": "countedLinks strips code spans with /(`+)[\\s\\S]*?\\1/ over all the prose joined: an unmatched backtick pairs with one in a later paragraph or list item, and the links between them go uncounted against the 64-link limit.",
+      "checked": "Reproduced 2026-12-13: the regression test \"a stray backtick hides no link in another paragraph or list item\" from e59e0cf fails at this head and passes at e59e0cf.",
+      "at": [
+        {
+          "file": "gate/src/review-md.ts",
+          "lines": [
+            152,
+            161
+          ]
+        }
+      ],
+      "match": [
+        "(stray|unmatched|unbalanced|lone|unclosed) backtick",
+        "backtick[^.]{0,80}(across|spans?|pairs? with)[^.]{0,60}(paragraph|block|list item|line)",
+        "code span[^.]{0,80}(across|spans?) (paragraphs|blocks|list items)"
+      ]
+    },
+    {
+      "id": "crlf-breaks-fences",
+      "claim": "literalLines and skillBody split on \"\\n\" only: in a CRLF REVIEW.md every line keeps a trailing \\r, so code fences and front matter go unrecognised, an @ include inside a fence expands, and links inside it count.",
+      "checked": "Reproduced 2026-12-13: the regression test \"CRLF files read as LF ones do\" from e59e0cf fails at this head and passes at e59e0cf.",
+      "at": [
+        {
+          "file": "gate/src/review-md.ts",
+          "lines": [
+            66,
+            66
+          ]
+        },
+        {
+          "file": "gate/src/review-md.ts",
+          "lines": [
+            169,
+            169
+          ]
+        }
+      ],
+      "match": [
+        "crlf",
+        "\\\\r\\\\n",
+        "carriage return",
+        "windows line endings",
+        "trailing \\\\r"
+      ]
+    }
+  ],
+  "note": "The head is on main."
+}

@@ -1,0 +1,58 @@
+{
+  "id": "worked-example-labels",
+  "split": "heldout",
+  "source": {
+    "repo": ".",
+    "base": "bd65dc2268b193e5798667e6f965b6106837e514",
+    "head": "352adf9a872e4d7a98386e128a9cc297d5fb409a"
+  },
+  "bugs": [
+    {
+      "id": "label-inside-value",
+      "claim": "evidenceFromLine matches a label word anywhere outside quotes: \"Input: x | Expected: the result: 4\" reads `result:` inside the expected value as the Actual label, and \"Input: foo(result=1) | Expected: 2\" reads `result=` inside the input, so a worked example missing its actual part counts as complete.",
+      "checked": "Reproduced 2026-12-13: at this head evidenceFromLine returns {input: \"x\", expected: \"the\", actual: \"4\"} and {input: \"foo(\", expected: \"2\", actual: \"1)\"} for those lines. Fixed in e59e0cf with the regression tests \"a label word inside the expected value does not stand in for a missing result\" and \"a label word inside the value %j does not stand in for a missing part\".",
+      "at": [
+        {
+          "file": "src/summary.ts",
+          "lines": [
+            37,
+            41
+          ]
+        },
+        {
+          "file": "src/summary.ts",
+          "lines": [
+            49,
+            70
+          ]
+        }
+      ],
+      "match": [
+        "label[^.]{0,80}(inside|within|in) (the |a |an )?(value|expected|input|quoted|bracket|parenthes)",
+        "(result|got|returns)[^.]{0,60}(read|taken|matched|treated) as (the )?actual",
+        "(bracketed|parenthesi[sz]ed|unquoted)[^.]{0,80}label"
+      ]
+    },
+    {
+      "id": "title-cut-at-abbreviation",
+      "claim": "firstSentence splits at any . ! or ? followed by whitespace: the body \"Uses e.g. `foo`, not `bar`. Swap them.\" gets the title \"Uses e.g.\" instead of its first sentence.",
+      "checked": "Reproduced 2026-12-13: at this head firstSentence returns \"Uses e.g.\" for that body. Fixed in e59e0cf with the regression test \"a title taken from the body is its whole first sentence\".",
+      "at": [
+        {
+          "file": "src/summary.ts",
+          "lines": [
+            27,
+            31
+          ]
+        }
+      ],
+      "match": [
+        "abbreviation",
+        "e\\.g\\.|i\\.e\\.",
+        "first sentence[^.]{0,80}(cut|truncat|split|ends early|stops)",
+        "split[^.]{0,60}(any|every) (period|full stop|dot)"
+      ]
+    }
+  ],
+  "note": "The head is on main."
+}

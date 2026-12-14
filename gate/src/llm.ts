@@ -9,6 +9,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createGroq } from "@ai-sdk/groq";
 import { createMistral } from "@ai-sdk/mistral";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createOllama } from "ai-sdk-ollama";
 import { createGateway, gateway, generateText, stepCountIs, tool, ToolChoiceViolationError, type LanguageModel, type ModelMessage, type StepResult, type ToolSet } from "ai";
 import type { runWithSpan, Span, SpanStatusCode } from "autotel";
 import { estimateLLMCost, registerModelPricing } from "autotel-genai/cost";
@@ -19,7 +20,7 @@ import path from "node:path";
 import { z } from "zod";
 import { dropBlankProviderEnv } from "./env.ts";
 import { DEFAULT_GUARD as DEFAULT_GUARD_SETTINGS, guardShorthand, setting } from "./config.ts";
-import { gitSafe } from "./git-safe.ts";
+import { gitEnv, gitSafe } from "./git-safe.ts";
 import { callTimeout } from "./github.ts";
 import { Effort, Pricing } from "./policy.ts";
 
@@ -96,7 +97,7 @@ function loadPricing(): void {
   pricingLoadedFor = raw;
 }
 
-const PROVIDERS = ["anthropic", "bedrock", "openai", "opencode", "opencode-go", "openrouter", "groq", "mistral", "deepseek", "gateway", "openai-compatible"] as const;
+const PROVIDERS = ["anthropic", "bedrock", "openai", "opencode", "opencode-go", "openrouter", "groq", "mistral", "deepseek", "gateway", "openai-compatible", "ollama"] as const;
 
 type Provider = (typeof PROVIDERS)[number];
 
@@ -142,6 +143,7 @@ const KEY_ENV: Record<Provider, string> = {
   mistral: "MISTRAL_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
   gateway: "AI_GATEWAY_API_KEY",
+  ollama: "OLLAMA_API_KEY", // only for a server behind auth: a local Ollama takes none
 };
 
 /** The secret a model id's provider reads its key from: what `gate init` asks for. */
@@ -159,8 +161,67 @@ export function keySource(modelId: string, env: Record<string, string | undefine
 
   if (env[own]) return `key from ${own}`;
 
+  if (provider === "ollama") {
+    try {
+      return `no key needed, Ollama at ${shownURL(ollamaBaseURL(env))}`;
+    } catch (error) {
+      return `no key needed; ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
   return provider === "bedrock" ? "AWS credential chain" : `no key: set ${own}`;
 }
+
+/**
+ * The Ollama server: `OLLAMA_BASE_URL` as written, a full http(s) URL, else localhost. Never `OLLAMA_HOST`: that is
+ * Ollama's own setting, read by its own parser, and a shell that exports it for the `ollama` command would send the
+ * change there without anyone choosing that for a review.
+ */
+export function ollamaBaseURL(env: Record<string, string | undefined> = process.env): string {
+  const raw = env.OLLAMA_BASE_URL?.trim();
+
+  if (!raw) return "http://127.0.0.1:11434";
+
+  if (!URL.canParse(raw) || !/^https?:$/.test(new URL(raw).protocol)) throw new Error("OLLAMA_BASE_URL must be a full http(s) URL such as http://gpu-box:11434"); // never echo it: it can hold credentials
+
+  // Trim trailing slashes from the path only: one at the end of a query value is part of the value.
+  const cut = raw.search(/[?#]/);
+
+  return cut < 0 ? raw.replace(/\/+$/, "") : raw.slice(0, cut).replace(/\/+$/, "") + raw.slice(cut);
+}
+
+/**
+ * ai-sdk-ollama builds each request URL from the base's path alone and drops its query: send it the base without one,
+ * and put the configured query parameters back on every request, so a proxy routing on them gets them.
+ */
+type Send = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+export function ollamaClient(base: string, send: Send = fetch) {
+  const url = new URL(base);
+  const query = new URLSearchParams(url.search); // a copy: clearing url.search empties its own searchParams
+
+  url.search = "";
+
+  const withQuery: Send = (input, init) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+
+    const own = new Set(target.searchParams.keys()); // the request's own keys win; every configured value of the rest goes
+
+    for (const [k, v] of query) if (!own.has(k)) target.searchParams.append(k, v);
+
+    return send(input instanceof Request ? new Request(target, input) : target, init);
+  };
+
+  // Bun's fetch type also carries preconnect; the client never calls it.
+  return { baseURL: url.href.replace(/\/+$/, ""), fetch: Object.assign(withQuery, { preconnect: fetch.preconnect }) };
+}
+
+/** A URL for a log: scheme, host and path only, so user info and query parameters (credentials, often) never print. */
+const shownURL = (url: string) => {
+  const u = new URL(url);
+
+  return `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+};
 
 /** How gate authenticates to Bedrock: a bearer API key when it has one, else SigV4 from the credential chain. */
 type BedrockAuth = { credentialProvider: ReturnType<typeof defaultProvider>; apiKey?: string; region?: string };
@@ -218,6 +279,9 @@ export function languageModel(id: string, session: string): LanguageModel {
       return createGroq({ apiKey, headers })(model);
     case "mistral":
       return createMistral({ apiKey, headers })(model);
+    case "ollama":
+      // Ollama's native API through ai-sdk-ollama, which repairs the tool calls small local models get wrong.
+      return createOllama({ ...ollamaClient(ollamaBaseURL()), apiKey, headers })(model);
     case "deepseek":
       return createOpenAICompatible({ name: "deepseek", baseURL: "https://api.deepseek.com/v1", apiKey, headers })(model);
     case "gateway":
@@ -250,7 +314,7 @@ export function insideRepo(root: string, workingTree = false): (p: string) => st
     if ([abs, target].some((p) => path.relative(real, p).toLowerCase().split(path.sep).includes(".git"))) throw new Error("path is inside .git");
 
     // Exit 1 is "not ignored"; any other answer refuses the read.
-    if (workingTree && target !== real && spawnSync("git", [...safe, "check-ignore", "-q", "--", target], { timeout: callTimeout() }).status !== 1) throw new Error("path is gitignored");
+    if (workingTree && target !== real && spawnSync("git", [...safe, "check-ignore", "-q", "--", target], { env: gitEnv(), timeout: callTimeout() }).status !== 1) throw new Error("path is gitignored");
 
     return abs;
   };
@@ -268,7 +332,7 @@ export function repoTools(root: string, workingTree = false) {
 
   const git = (args: string[]) => {
     try {
-      return execFileSync("git", [...safe, ...args], { encoding: "utf8", maxBuffer: 8 << 20, timeout: callTimeout() });
+      return execFileSync("git", [...safe, ...args], { env: gitEnv(), encoding: "utf8", maxBuffer: 8 << 20, timeout: callTimeout() });
     } catch (e) {
       // git grep exits 1 for "no matches", which is an answer.
       if (e instanceof Error && "status" in e && e.status === 1) return "(no matches)";

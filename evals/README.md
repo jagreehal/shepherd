@@ -47,11 +47,19 @@ without prompting; give it the narrowest permission mode your harness has.
   incomplete. They are kept, never read as a clean review.
 - **per_bug** (in `--json`): how often each bug was found across repeats. A bug
   found in one run of three is luck, not coverage.
+- **95%**: the Wilson interval beside recall and precision. Two of two reads
+  100% and its interval is 34 to 100: a small set cannot say more. Repeats of
+  one case are not independent, so read the interval as at least that wide.
+- **clean fp**: false positives on cases with no bugs, apart: the only
+  measure of what a configuration says about code that is right.
 - **pick**: on held-out cases, the cheapest configuration whose recall and
-  precision are both within 0.05 of the best. It names none, and says why,
+  precision are both within 0.05 of the best. The 0.05 is a policy tolerance,
+  the gap the team accepts for a cheaper run, not a measured noise level: read
+  the intervals before trusting a gap. It names none, and says why,
   until every configuration ran the same cases the same number of times, every
-  run completed and reported its cost, and one configuration is close to the
-  best on both scores; a pure trade-off is a person's call.
+  run completed and reported its cost, the held-out cases hold at least 10 bugs
+  and one clean case, and one configuration is close to the best on both
+  scores; a pure trade-off is a person's call.
 
 A finding is credited to a bug when it names one of the bug's files within 3
 lines of its range and its body matches one of the bug's `match` patterns. A

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { Brief } from "../gate/src/brief.ts";
-import { gitSafe } from "../gate/src/git-safe.ts";
+import { gitEnv, gitSafe } from "../gate/src/git-safe.ts";
 import { callTimeout, TimedOut } from "../gate/src/github.ts";
 
 const DIFF_FLAGS = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames"];
@@ -28,7 +28,7 @@ export function copyIndex(repoRoot: string, dest: string): void {
 }
 
 /** git with hooks, fsmonitor, gc and every filter driver off: a read never runs repository-chosen commands. */
-export const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv): string => execFileSync("git", [...gitSafe(cwd), ...args], { ...RUN, cwd, timeout: callTimeout(), env: { ...process.env, ...env } });
+export const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv): string => execFileSync("git", [...gitSafe(cwd), ...args], { ...RUN, cwd, timeout: callTimeout(), env: gitEnv({ ...process.env, ...env }) });
 
 const gitOr = (cwd: string, args: string[]): string | null => {
   try {

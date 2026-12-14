@@ -1,0 +1,32 @@
+{
+  "id": "inline-marker-same-head",
+  "split": "heldout",
+  "source": {
+    "repo": ".",
+    "base": "7ca470749a0dea001ddbbb1501663ece54c6b5fe",
+    "head": "e32d26a0c94bf351236a9fc86d2ab0ca3479af5c"
+  },
+  "bugs": [
+    {
+      "id": "marker-ignores-comments",
+      "claim": "renderReview's dedupe marker `<!-- shepherd-inline @ <sha7> -->` names only the head: a round with one inline comment and a round with none on the same head carry the same marker, so publish treats the second as already posted and drops its comments.",
+      "checked": "Reproduced 2026-12-13: at this head, renderReview on the fixture round and on the same round with no findings both end with <!-- shepherd-inline @ 43504ee -->. Fixed in 9428e0c, which adds a digest of the comments to the marker and the regression test \"the inline review's marker names the head and its comments\".",
+      "at": [
+        {
+          "file": "src/summary.ts",
+          "lines": [
+            294,
+            294
+          ]
+        }
+      ],
+      "match": [
+        "marker[^.]{0,80}(only|just)[^.]{0,40}(head|sha|commit)",
+        "(same|identical) marker",
+        "(second|new|later|another) (round|review)[^.]{0,80}same (head|commit)[^.]{0,80}(skip|not post|never post|dropp|suppress)",
+        "(skip|not post|never post|dropp|suppress)[^.]{0,80}(new|different|changed) comments"
+      ]
+    }
+  ],
+  "note": "The head is on main."
+}

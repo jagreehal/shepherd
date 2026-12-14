@@ -1,0 +1,11 @@
+{
+  "id": "garden-rounds-clean",
+  "split": "heldout",
+  "source": {
+    "repo": ".",
+    "base": "d652c7e4bd87c5dbc596113932fff20068212db2",
+    "head": "b76034e47d02158032c4a705ab33b89269195b71"
+  },
+  "bugs": [],
+  "note": "A clean control. Checked 2026-12-13: every line this change added to src/garden.ts still stands unchanged on main after three later commits to the file, and the tests that name garden or rounds pass at this head (217 pass)."
+}

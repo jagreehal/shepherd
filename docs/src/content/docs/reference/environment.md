@@ -20,6 +20,7 @@ Each provider reads its key from its usual variable. Find your model's prefix in
 | `deepseek/`, `groq/`, `mistral/` | `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY` |
 | `amazon-bedrock/` (or `bedrock/`) | `AWS_BEARER_TOKEN_BEDROCK`, plus `AWS_REGION`; or OIDC with `AWS_ROLE_ARN` |
 | `openai-compatible/` | `OPENAI_COMPATIBLE_API_KEY`, plus `provider.base_url` under `review:` in `.shepherd/config.yml` |
+| `ollama/` | None for a local server at `http://127.0.0.1:11434`. `OLLAMA_BASE_URL` names another as a full URL (`http://gpu-box:11434`); `OLLAMA_HOST` is not read. `OLLAMA_API_KEY` is sent only to a server behind auth. Local review only: GitHub Actions cannot reach your machine |
 | `gateway/` | `AI_GATEWAY_API_KEY` |
 
 ## Where other settings live
