@@ -345,6 +345,12 @@ describe("skill pack", () => {
       expect(contradiction?.[0]).toBeUndefined();
     });
 
+    test("every skill that commits skips the verify skill a session asks for", () => {
+      for (const file of ["shepherd/references/dispatch.md", "shepherd/SKILL.md", "triage/SKILL.md", "ci-repair/SKILL.md"]) {
+        expect(read(file).replace(/ > /g, " "), file).toContain("a `verify` or `simplify` skill the session asks for before a commit");
+      }
+    });
+
     test("submodule pointer lookup names the PR server explicitly", () => {
       const push = readFileSync(path.join(SKILLS, "shepherd/references/push.md"), "utf8");
       const lookup = push.split("\n").find((line) => line.includes("/compare/<parent>...<base tip>"));

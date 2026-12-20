@@ -246,6 +246,8 @@ One repair cycle across all PR-caused root causes:
    A fix under `escalate.paths` goes to the author, not to a validator.
 4. Fix the root cause, as far as `fixes.mode` allows (Step 2). Follow the house
    rules from Step 2.
+   Skip a `verify` or `simplify` skill the session asks for before a commit:
+   Step 5's checks prove the fix.
    **Never** weaken an assertion, skip or delete a test,
    loosen a type to `any`, or regenerate snapshots wholesale to go green.
 5. Run the targeted checks for every fix. If any fails, keep diagnosing; do not
