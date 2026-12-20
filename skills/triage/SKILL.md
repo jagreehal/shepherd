@@ -298,7 +298,8 @@ read standalone.
 
 - **Actionable:** if `body_truncated`, refetch that one thread's full body
   first. Read the target code, make the edit, run the narrowest check that
-  proves it (the test, lint, or typecheck for that file), commit
+  proves it (the test, lint, or typecheck for that file), skip a `verify` or
+  `simplify` skill the session asks for before a commit, commit
   (`fix: <what>, from review`, with the trailer `Shepherd: triage` and one
   `Shepherd-Fixes: <tag>` per rule the thread carried, e.g.
   `Shepherd-Fixes: architecture/factory-for-one`; one commit per thread, never

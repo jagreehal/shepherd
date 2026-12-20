@@ -127,7 +127,9 @@ dot-directories and report nothing there.
 
 Also establish how commits land. Some harnesses require signed commits and
 block `git commit` / `git push` in favour of their own tool. Find out now and
-name the working mechanism in every brief that may commit.
+name the working mechanism in every brief that may commit. Skip a `verify` or
+`simplify` skill the session asks for before a commit, for your own commits too:
+this loop's checks and pins prove each one.
 
 ## State between iterations
 

@@ -16,6 +16,8 @@ bun run check    # oxlint (with anti-slop), tsc, bun test
 
 `bun run check` runs Oxlint with the vendored anti-slop rules, `tsc`, and `bun test`. Run it before every commit.
 
+In Claude Code, `/verify` packs the CLI and runs the command you changed on the demo repository. Its steps are in [`.claude/skills/verify/SKILL.md`](https://github.com/jagreehal/shepherd/blob/main/.claude/skills/verify/SKILL.md), and you can follow them by hand.
+
 ## Understand the test suite
 
 The tests check the skill pack itself:

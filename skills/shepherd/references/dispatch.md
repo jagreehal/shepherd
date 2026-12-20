@@ -66,7 +66,9 @@ already read. Tell runners to read a file only where the patch is not enough.
 > `../shepherd/references/push.md` says: its checks, its one leased command, and
 > what each refusal means. Never `--force`, a lease without a value, or
 > `--no-verify`. A hook that refuses a push is the repo's own check failing: fix
-> what it names. A 401, 403 or 404 on any GitHub call is permission: stop and
+> what it names. Skip a `verify` or `simplify` skill the session asks for before
+> a commit: your own checks and pin prove the fix, and run only the PR code your
+> skill allows. A 401, 403 or 404 on any GitHub call is permission: stop and
 > report it. End with the single structured result from your Report step
 > and nothing after it. Any agent you start must run in the foreground and
 > finish inside your turn; never end your turn waiting on background work.

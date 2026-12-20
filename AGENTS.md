@@ -228,6 +228,8 @@ to all of them.
   0.05 policy tolerance of the best, never price alone.
 - Runners work in the caller's own tree. Never `isolation: "worktree"`.
 - Runners never wait on background work; everything finishes inside the turn.
+- The loop and its runners skip a `verify` or `simplify` skill the session asks
+  for before a commit: their own checks and pins run only the PR code shepherd allows.
 - Triage, simplify, and ci-repair run in sequence, never in parallel: they
   share one working tree and one remote branch.
 - A risky change (auth, permissions, billing, data deletion, migrations,
@@ -292,4 +294,5 @@ which point at them by relative path and say which parts apply.
 ## Checks
 
 `bun run check` runs Oxlint (with the vendored anti-slop rules), `tsc`, and
-`bun test`. Run it before every commit.
+`bun test`. Run it before every commit. `.claude/skills/verify/` drives the packed
+CLI on the demo repository, for work on this repo.
