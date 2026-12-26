@@ -37,7 +37,7 @@
 // shepherd ci-log <log>                             (JSON: a failed job log's error lines, and a window on the last error)
 // shepherd eval run <cases-dir> --config <label> [--repeat <n>] [--out <dir>] -- <agent command>...  (review each case, keep each run)
 // shepherd eval score <runs-dir> [--cases <dir>] [--json]  (precision and recall per configuration, dev and held-out apart)
-// shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>] [--status-app] [--ci-fix]  (write shepherd.yml, shepherd-trigger.yml and the reviewer's policy)
+// shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>] [--anthropic-oidc] [--vertex-oidc] [--status-app] [--ci-fix]  (write shepherd.yml, shepherd-trigger.yml and the reviewer's policy)
 // shepherd notify --pr <n> --repo <owner/repo> --head <sha> --state success|failure|pending|error --file <description.txt>
 // shepherd trace flush --pr <n> --repo <owner/repo> --head <sha> --outcome <how it ended> [--base <sha>] [--ci-run <id> --ci-attempt <n>] [--related <traceparent>]...
 //

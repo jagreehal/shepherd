@@ -1,4 +1,5 @@
-# shepherd-fix: someone who can push comments `/fix` on a pull request, and shepherd fixes its own open findings there.
+# shepherd-fix: someone who can push comments `/fix` on a pull request, and shepherd fixes its own open findings and the
+# CI jobs that failed there. `/fix <what you want>` on an issue makes the change on a new branch, for that person to open.
 # Installed by `shepherd workflows --ci-fix`.
 #
 # One comment is one commit. The fix job's model edits a throwaway checkout through shepherd's own tools: it runs no
@@ -23,14 +24,16 @@ permissions:
 
 jobs:
   fix:
-    if: github.event.issue.pull_request != null && (github.event.comment.body == '/fix' || startsWith(github.event.comment.body, '/fix '))
+    if: github.event.comment.body == '/fix' || startsWith(github.event.comment.body, '/fix ')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      #aws-oidc id-token: write # Bedrock through OIDC: the AWS step exchanges it for the role's credentials
+      actions: read # a failed CI job's log
+      checks: read
+      #oidc id-token: write # the run's identity, exchanged for short-lived model credentials
     outputs:
       asked: ${{ steps.who.outputs.asked }}
     env:
@@ -58,18 +61,33 @@ jobs:
       #aws-oidc   with:
       #aws-oidc     role-to-assume: ${{ vars.AWS_ROLE_ARN }}
       #aws-oidc     aws-region: ${{ vars.AWS_REGION }}
+      #vertex-oidc - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+      #vertex-oidc   if: steps.who.outputs.asked == 'true'
+      #vertex-oidc   continue-on-error: true
+      #vertex-oidc   with:
+      #vertex-oidc     workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      #vertex-oidc     service_account: ${{ vars.GCP_SERVICE_ACCOUNT }} # optional: without it the provider's own identity calls the model
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0: pinned, this job holds model keys
         if: steps.who.outputs.asked == 'true'
       - name: Write the fix as a patch
         if: steps.who.outputs.asked == 'true'
         run: |
           [[ $SHEPHERD_VERSION =~ ^[0-9A-Za-z.-]+$ && $AWS_REGION =~ ^[a-z0-9-]*$ ]] || { echo "::error::SHEPHERD_VERSION or AWS_REGION is not a version or a region"; exit 1; }
-          bunx "@jagreehal/shepherd@$SHEPHERD_VERSION" gate fix "$PR" --handoff --json "$RUNNER_TEMP/fix.json"
+          ask=()
+          [ "$ISSUE" != true ] || ask=(--ask="$ASK")
+          bunx "@jagreehal/shepherd@$SHEPHERD_VERSION" gate fix "$PR" "${ask[@]}" --handoff --json "$RUNNER_TEMP/fix.json"
         env:
+          ISSUE: ${{ github.event.issue.pull_request == null }}
+          ASK: ${{ github.event.comment.body }}
           GH_TOKEN: ${{ github.token }}
           SHEPHERD_BOT_LOGIN: github-actions[bot]
           # Set the key for your provider; the others stay empty.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Claude with no key: `--anthropic-oidc`, and these ids of your Anthropic federation rule. A key above wins.
+          #anthropic-oidc ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          #anthropic-oidc ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          #anthropic-oidc ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          #anthropic-oidc ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -97,8 +115,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # says on the pull request what happened
+      issues: write # or on the issue
     env:
       PR: ${{ github.event.issue.number }}
+      ISSUE: ${{ github.event.issue.pull_request == null }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -132,18 +153,24 @@ jobs:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           HEAD_SHA: ${{ steps.patch.outputs.head }}
           WHO: ${{ github.event.comment.user.login }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           refuse() { echo "::warning::$1"; echo "refused=$1" >> "$GITHUB_OUTPUT"; exit 0; }
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
-          BRANCH=$(jq -r .head.ref <<<"$pr"); export BRANCH
-          [ "$(jq -r .state <<<"$pr")" = open ] || refuse "the pull request is closed"
-          [ "$(jq -r '.head.repo.full_name // ""' <<<"$pr")" = "$GITHUB_REPOSITORY" ] || refuse "the branch is in a fork"
-          [ "$BRANCH" != "$DEFAULT_BRANCH" ] && [ "$BRANCH" != "$(jq -r .base.ref <<<"$pr")" ] || refuse "the branch is one others merge into"
-          [ "$(jq -r .head.sha <<<"$pr")" = "$HEAD_SHA" ] || refuse "someone pushed while the fix ran; comment /fix again"
+          if [ "$ISSUE" = true ]; then
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq .state)" = open ] || refuse "the issue is closed"
+            export BRANCH="shepherd/issue-$PR-$GITHUB_RUN_ID" HEADLINE="fix: address #$PR"
+          else
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+            BRANCH=$(jq -r .head.ref <<<"$pr"); export BRANCH
+            [ "$(jq -r .state <<<"$pr")" = open ] || refuse "the pull request is closed"
+            [ "$(jq -r '.head.repo.full_name // ""' <<<"$pr")" = "$GITHUB_REPOSITORY" ] || refuse "the branch is in a fork"
+            [ "$BRANCH" != "$DEFAULT_BRANCH" ] && [ "$BRANCH" != "$(jq -r .base.ref <<<"$pr")" ] || refuse "the branch is one others merge into"
+            [ "$(jq -r .head.sha <<<"$pr")" = "$HEAD_SHA" ] || refuse "someone pushed while the fix ran; comment /fix again"
+          fi
           git apply --cached "$RUNNER_TEMP/fix.patch" || refuse "the patch does not apply to the head"
           # Read again, last: whoever joined a thread while the fix ran keeps its file.
-          gh api graphql --paginate --slurp -f query='query($o:String!,$n:String!,$p:Int!,$endCursor:String){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id path isResolved comments(first:50){totalCount nodes{author{__typename}}}}}}}}' -f o="${GITHUB_REPOSITORY%/*}" -f n="${GITHUB_REPOSITORY#*/}" -F p="$PR" > "$RUNNER_TEMP/threads.json"
+          if [ "$ISSUE" = true ]; then echo '[]' > "$RUNNER_TEMP/threads.json"
+          else gh api graphql --paginate --slurp -f query='query($o:String!,$n:String!,$p:Int!,$endCursor:String){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id path isResolved comments(first:50){totalCount nodes{author{__typename}}}}}}}}' -f o="${GITHUB_REPOSITORY%/*}" -f n="${GITHUB_REPOSITORY#*/}" -F p="$PR" > "$RUNNER_TEMP/threads.json"
+          fi
           python3 - "$RUNNER_TEMP/commit.json" "$RUNNER_TEMP/threads.json" "$RUNNER_TEMP/fix/fix.json" > "$RUNNER_TEMP/refused" <<'PY'
           import base64, json, os, re, subprocess, sys
           git = lambda *a: subprocess.check_output(("git",) + a)
@@ -172,23 +199,36 @@ jobs:
           json.dump({"query": "mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}", "variables": {"input": {
               "branch": {"repositoryNameWithOwner": os.environ["GITHUB_REPOSITORY"], "branchName": os.environ["BRANCH"]},
               "expectedHeadOid": os.environ["HEAD_SHA"],  # GitHub refuses the commit if anyone pushed since
-              "message": {"headline": "fix: address review findings", "body": "Requested-by: " + os.environ["WHO"] + "\nShepherd: fix"},
+              "message": {"headline": os.environ.get("HEADLINE") or ("fix: address review findings" if fixed else "fix: repair failing checks"), "body": "Requested-by: " + os.environ["WHO"] + "\nShepherd: fix"},
               "fileChanges": {"additions": additions, "deletions": deletions}}}}, open(sys.argv[1], "w"))
           PY
           [ ! -s "$RUNNER_TEMP/refused" ] || refuse "$(cat "$RUNNER_TEMP/refused")"
-          new=$(GH_TOKEN="$APP_TOKEN" gh api graphql --input "$RUNNER_TEMP/commit.json" --jq .data.createCommitOnBranch.commit.oid) || refuse "GitHub refused the commit; the run's log says why, and the App needs Contents write"
+          if [ "$ISSUE" = true ]; then
+            GH_TOKEN="$APP_TOKEN" gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$HEAD_SHA" >/dev/null || refuse "GitHub refused the new branch; the run's log says why, and the App needs Contents write"
+            echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          fi
+          new=$(GH_TOKEN="$APP_TOKEN" gh api graphql --input "$RUNNER_TEMP/commit.json" --jq .data.createCommitOnBranch.commit.oid) || {
+            [ "$ISSUE" != true ] || GH_TOKEN="$APP_TOKEN" gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true
+            refuse "GitHub refused the commit; the run's log says why, and the App needs Contents write"
+          }
           echo "commit=$new" >> "$GITHUB_OUTPUT"
       - name: Say what happened
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.push.outputs.commit }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          WHO: ${{ github.event.comment.user.login }}
           REFUSED: ${{ steps.push.outputs.refused }}
           PATCH: ${{ steps.patch.outputs.head }}
         run: |
           f="$RUNNER_TEMP/fix/fix.json"
           [ -f "$f" ] || exit 0
-          if [ -n "$COMMIT" ]; then result="Pushed $COMMIT. Nothing has run on it yet: your CI and the review come next, and a person reads it before it merges."
+          if [ -n "$COMMIT" ] && [ -n "$BRANCH" ]; then
+            # Whoever asked opens it: the review refuses a pull request a bot opened.
+            body=$(jq -rn --arg n "$PR" --arg w "$WHO" '"Written by an AI agent on behalf of @\($w), who has not reviewed it yet.\n\nCloses #\($n)" | @uri')
+            result="Pushed $COMMIT to \`$BRANCH\`. Nothing has run on it yet. Read it, then [open a pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$BRANCH?expand=1&body=$body): your CI and the review run there."
+          elif [ -n "$COMMIT" ]; then result="Pushed $COMMIT. Nothing has run on it yet: your CI and the review come next, and a person reads it before it merges."
           elif [ -n "$REFUSED" ]; then result="Nothing was pushed: $REFUSED. The fix it dropped:"
           elif [ -n "$PATCH" ]; then result="Nothing was pushed: the push job stopped. The fix it dropped:"
           else result=""; fi

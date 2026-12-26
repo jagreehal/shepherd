@@ -1,7 +1,7 @@
 // `shepherd gate replay`: where the policy would have sent pull requests that already merged. No model, nothing posted.
 import type { Gate } from "./policy.ts";
 import { denial } from "./policy.ts";
-import { oneLine } from "./reviewer.ts";
+import { oneLine } from "./untrusted-text.ts";
 
 export type Merged = { number: number; title: string; body: string };
 

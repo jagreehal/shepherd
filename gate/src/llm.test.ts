@@ -49,6 +49,7 @@ describe("model ids", () => {
     expect(parseModelId("opencode-go/beam-free")).toEqual({ provider: "opencode-go", model: "beam-free" });
     expect(parseModelId("amazon-bedrock/eu.amazon.nova-micro-v1:0")).toEqual({ provider: "bedrock", model: "eu.amazon.nova-micro-v1:0" });
     // a provider the gate cannot run is named, never read as an Anthropic id
+    expect(parseModelId("google-vertex/claude-opus-5@default")).toEqual({ provider: "vertex", model: "claude-opus-5@default" });
     expect(() => parseModelId("google/gemini-3")).toThrow("the gate cannot run google/ models");
   });
 
@@ -61,6 +62,7 @@ describe("model ids", () => {
     // The run log names the variable, never its value.
     expect(keySource("bedrock/minimax.minimax-m2.5", { AWS_BEARER_TOKEN_BEDROCK: "bt" })).toBe("key from AWS_BEARER_TOKEN_BEDROCK");
     expect(keySource("bedrock/minimax.minimax-m2.5", {})).toBe("AWS credential chain");
+    expect(keySource("vertex/claude-opus-5@default", {})).toBe("Google application default credentials");
     expect(keySource("groq/openai/gpt-oss-120b", {})).toBe("no key: set GROQ_API_KEY");
     expect(keySource("ollama/qwen3.8", {})).toBe("no key needed, Ollama at http://127.0.0.1:11434");
     expect(keySource("ollama/qwen3.8", { OLLAMA_API_KEY: "k" })).toBe("key from OLLAMA_API_KEY");

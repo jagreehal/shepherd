@@ -1,7 +1,7 @@
 // Properties of pin's path handling, over generated inputs: the cases nobody thought to write down.
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import fc from "fast-check";
@@ -116,7 +116,9 @@ describe("pin's path handling, over generated inputs", () => {
       symlinkSync(from, path.join(sandbox, "alias")); // another spelling of the checkout
 
       const realFrom = realpathSync.native(from);
-      const realTo = realpathSync.native(to);
+      // What a path reaches, by file identity: Bun's realpath collapses `link/..` by spelling, and stat does not.
+      const reached = (p: string) => statSync(p).ino;
+      const copyOf = new Map(["", ...["a", "a b,c", "..d"].flatMap((dir) => [dir, `${dir}/file.txt`])].map((rel) => [reached(path.join(from, rel)), path.join(to, rel)] as const));
       const roots = [from, realFrom, path.join(sandbox, "alias"), `${from}/../live`, `${sandbox}/./live`];
       const part = fc.constantFrom("a", "a b,c", "..d", "link", "up", "self", ".", "..", "file.txt", "nope");
       const moved = relocate(from, to);
@@ -124,21 +126,22 @@ describe("pin's path handling, over generated inputs", () => {
       fc.assert(
         fc.property(fc.constantFrom(...roots), fc.array(part, { maxLength: 5 }), (root, parts) => {
           const original = [root, ...parts].join("/");
-          let real: string;
+          let file: number;
 
           try {
-            real = realpathSync.native(original);
+            file = reached(original);
           } catch {
             return; // reaches nothing: nothing to compare
           }
 
           const mapped = moved(original);
-          const inside = real === realFrom || real.startsWith(realFrom + path.sep);
+          const copied = copyOf.get(file);
 
-          if (inside) expect(realpathSync.native(mapped)).toBe(realTo + real.slice(realFrom.length));
+          if (copied) expect(reached(mapped)).toBe(reached(copied));
           else expect(mapped).toBe(original);
         }),
-        { numRuns: 1000 },
+        // Out of the checkout through a link in it: rare enough to miss in most runs.
+        { numRuns: 1000, examples: [[from, ["self", ".."]], [from, ["a", "up", ".."]], [from, ["a", "up", "..", "live", "a"]]] },
       );
     } finally {
       rmSync(sandbox, { recursive: true, force: true });

@@ -131,7 +131,9 @@ to all of them.
   reads the threads again just before it commits. The
   commit's `Shepherd: fix` trailer makes the review escalate until a person who
   can push approves a head that includes it (`unseenFixes`); local runs never
-  use that trailer.
+  use that trailer. `/fix` also takes the CI jobs that failed on the head, changing code only for a failure the
+  diff caused. On an issue it makes the change on a new branch under the same limits, and the person who asked opens the
+  pull request: Shepherd never opens one, since the review refuses a bot's.
 - **The review runs from the default branch.** `shepherd.yml` starts only by
   `workflow_dispatch` or a comment, so no PR supplies it.
   `shepherd-trigger.yml` runs as the PR has it: it holds no key and only starts

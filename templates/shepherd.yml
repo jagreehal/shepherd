@@ -8,7 +8,7 @@
 # Pick a model with the SHEPHERD_MODEL variable (provider/model, e.g. anthropic/claude-opus-5,
 # bedrock/eu.amazon.nova-pro-v1:0, opencode-go/deepseek-v4.1-flash, openai/gpt-5.5) or `review.model` in
 # .shepherd/config.yml, and add that provider's key as a secret under its usual name. Bedrock without a key uses
-# OIDC: `shepherd gate init --aws-oidc` and the AWS_ROLE_ARN variable. Every other setting lives under review: in
+# OIDC: `shepherd gate init --aws-oidc` and the AWS_ROLE_ARN variable. Claude can too: `--anthropic-oidc`, or `--vertex-oidc` on Google Vertex AI. Every other setting lives under review: in
 # .shepherd/config.yml, read from the default branch; `shepherd gate config` prints what is in effect.
 name: shepherd
 run-name: "shepherd #${{ inputs.pr || github.event.issue.number }}"
@@ -51,7 +51,7 @@ permissions:
   actions: read
   # Reads reviewer check runs, such as Claude Code Review, to wait while one is running.
   checks: read
-  #aws-oidc id-token: write # Bedrock through OIDC: the AWS step exchanges it for the role's credentials
+  #oidc id-token: write # the run's identity, exchanged for short-lived model credentials
 
 jobs:
   review:
@@ -90,6 +90,12 @@ jobs:
       #aws-oidc   with:
       #aws-oidc     role-to-assume: ${{ vars.AWS_ROLE_ARN }}
       #aws-oidc     aws-region: ${{ vars.AWS_REGION }}
+      # Claude on Google Vertex AI (`--vertex-oidc`): this step writes the credentials file the provider reads.
+      #vertex-oidc - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+      #vertex-oidc   continue-on-error: true
+      #vertex-oidc   with:
+      #vertex-oidc     workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      #vertex-oidc     service_account: ${{ vars.GCP_SERVICE_ACCOUNT }} # optional: without it the provider's own identity calls the model
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0: pinned, this job holds model keys
       # Anyone who can push can set these variables: an `npm:` alias would be another package, and a region is part of a hostname.
       - run: |
@@ -103,6 +109,11 @@ jobs:
           SHEPHERD_BUILD_CLI_IMAGE: '1' # prepared after the deterministic checks, only for a CLI backend
           # Set the key for your provider; the others stay empty.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Claude with no key: `--anthropic-oidc`, and these ids of your Anthropic federation rule. A key above wins.
+          #anthropic-oidc ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          #anthropic-oidc ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          #anthropic-oidc ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          #anthropic-oidc ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

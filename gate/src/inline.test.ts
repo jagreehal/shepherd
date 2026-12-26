@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { inert, VerdictSchema, withBriefs } from "./reviewer.ts";
+import { VerdictSchema, withBriefs } from "./reviewer.ts";
 import { anchoredIssues, checkWaived, commentableLines, inlineBody, issueAnchor, lineComments, reviewFileStandards } from "./inline.ts";
+import { inert } from "./untrusted-text.ts";
 
 const diff = [
   "diff --git a/src/a.ts b/src/a.ts",

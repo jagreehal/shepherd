@@ -16,6 +16,7 @@ const DEFAULT_URL = "https://models.dev/api.json";
 const MODELS_DEV_PROVIDER = new Map([
   ["bedrock", "amazon-bedrock"],
   ["gateway", "vercel"],
+  ["vertex", "google-vertex-anthropic"],
 ]);
 
 /** A Bedrock cross-region inference profile prefix, which models.dev may list only on the foundation id. */

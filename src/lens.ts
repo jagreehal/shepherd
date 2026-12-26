@@ -126,7 +126,7 @@ const PROVIDER_KEY_ENV = new Map([
 export const PROVIDER_KEY_ENVS = [...PROVIDER_KEY_ENV.values()];
 
 // Providers both halves can run: the loop through OpenCode, the gate through the AI SDK. google/ and xai/ are loop-only.
-const SHARED_PROVIDERS = new Set(["anthropic", "openai", "opencode", "opencode-go", "openrouter", "deepseek", "groq", "mistral", "amazon-bedrock"]);
+const SHARED_PROVIDERS = new Set(["anthropic", "openai", "opencode", "opencode-go", "openrouter", "deepseek", "groq", "mistral", "amazon-bedrock", "google-vertex"]);
 
 /** Why one model id cannot drive the loop and the gate, or null when it can. A bare name (a tier or an alias) passes. */
 export function sharedModelProblem(id: string): string | null {

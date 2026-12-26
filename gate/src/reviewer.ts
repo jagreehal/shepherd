@@ -1,6 +1,7 @@
 // The LLM reviewer: a model with read/grep/glob over the checkout, returning a structured verdict.
 import { z } from "zod";
 import { Brief, briefLines, listItem } from "./brief.ts";
+import type { CiCheck } from "./ci.ts";
 import { setting } from "./config.ts";
 import { CLI_CONTROL, CLI_OUTPUT, CLI_ROOT, isolatedCli, type EgressDecisions } from "./isolated-cli.ts";
 import { isAutomatedComment, type PR, type Verdict } from "./github.ts";
@@ -9,6 +10,7 @@ import { STANDARDS_FILE } from "./house-rules.ts";
 import type { Gate, Ownership, ScrutinyFlag } from "./policy.ts";
 import { formatLeads, type Leads } from "./leads.ts";
 import { missingLines, reasoningEffort, reviewWithTools, type RunRecord, type Unread } from "./llm.ts";
+import { fenceFor, oneLine, prose, sanitize } from "./untrusted-text.ts";
 import { formatSignals, type Signals } from "./signals.ts";
 import { formatStoryReport, formatStoryStatus, type StoryEvidence } from "./stories.ts";
 
@@ -110,40 +112,6 @@ Respond with the JSON verdict only, no prose around it, exactly these keys:
 ${verdictKeys()}
 
 On APPROVE, name the one fact the change is safe because of, and check it as far as you can: cited (you read the file:line), traced (you walked the failure path and it cannot reach), tested (a test or story in the evidence exercises it). A high-risk approval resting on a claimed fact escalates.`;
-
-// Strip control characters and cap length; the sentinel can't be forged from inside untrusted text.
-export function sanitize(s: string | null | undefined, max: number): string {
-  if (!s) return "";
-
-  return s
-    .replace(/[^\P{C}\n\t]/gu, "")
-    // Any whitespace but a line break (Unicode spaces included): a match never spans lines, so the text keeps its
-    // lines one for one and every line number counted on the raw diff (`DiffCut.shown`, read_diff offsets) holds.
-    .replace(/---[^\S\r\n]*(BEGIN|END)[^\S\r\n]+UNTRUSTED[^\S\r\n]+CONTENT[^\S\r\n]*---/giu, "[sentinel removed]")
-    .slice(0, max);
-}
-
-/**
- * Untrusted Markdown made inert for a page that renders Markdown and HTML (a posted review, the Actions step summary).
- * A zero-width space goes after every `<` that could open a tag and between `!` and `[`: HTML needs a letter, `/`,
- * `!` or `?` straight after `<`, and an image needs `![`, so nothing on the page fetches a URL (an auto-fetched image
- * is an exfil channel: its URL can carry what the model read). No parsing decides what is code, so no escaped backtick
- * or unclosed span can make the renderer and this function disagree, and code still reads `Map<K, V>`. A zero-width
- * space after an `@` that could start a mention (`@returns`, `@types/node`) keeps model text from notifying a real
- * account; an email address reads as before.
- */
-export const inert = (s: string) =>
-  s
-    .replace(/<(?=[A-Za-z/!?])/g, "<\u200B")
-    .replace(/!\[/g, "!\u200B[")
-    .replace(/(^|[^\w@])@(?=[A-Za-z0-9])/g, "$1@\u200B");
-
-/** A Markdown fence longer than any backtick run in `text`, so the text cannot close it early. */
-export const fenceFor = (text: string) => "`".repeat(Math.max(5, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-
-/** Untrusted text that must stay on one line: file names can hold newlines, which would forge lines of their own. */
-// Sanitized again after joining: a sentinel split across lines only forms once the lines meet.
-export const oneLine = (s: string | null | undefined, max: number) => sanitize(sanitize(s, max).replace(/[\n\t\r]+/g, " "), max);
 
 // shepherd writes the behaviour changes it made during review into one marked section of the PR body.
 // It sits at the end of the body, past where a long description is cut, so it is read on its own.
@@ -326,6 +294,10 @@ export type ReviewInput = {
   familiarity?: AuthorFamiliarity | null;
   stories?: StoryEvidence | null;
   leads?: Leads | null;
+  /** Logins whose comments the policy leaves out: `ignore_comments_from`. */
+  ignored?: string[];
+  /** CI's checks on this head. */
+  ci?: CiCheck[];
   /** How this head differs from the one gate last reviewed: a diff, sanitized where the prompt holds it. */
   delta?: { from: string; diff: string } | null;
 };
@@ -347,20 +319,37 @@ export const findingId = (index: number) => `T${index + 1}`;
 /** The same for a finding since ruled fixed. */
 export const fixedId = (index: number) => `F${index + 1}`;
 
+/** CI's results for the prompt: failures with their logs, then the rest by result. Names and logs come from the PR's own run. */
+function formatCi(checks: CiCheck[]): string[] {
+  const rest = checks.filter((c) => !c.failed);
+
+  return [
+    ...checks.filter((c) => c.failed).slice(0, 20).flatMap((c) => {
+      const log = sanitize(c.log, Infinity).trim();
+
+      return [`  - ${oneLine(c.name, 200)}: ${oneLine(c.result, 40)}`, ...(log ? [fenceFor(log), log, fenceFor(log)] : [])];
+    }),
+    ...[...new Set(rest.map((c) => c.result))].map((result) => `  - ${oneLine(result, 40)}: ${rest.filter((c) => c.result === result).slice(0, 40).map((c) => oneLine(c.name, 100)).join(", ")}`),
+  ];
+}
+
 export function buildPrompt(input: ReviewInput): string {
   const { pr } = input;
+  const said = (c: { body: string; hidden?: string | undefined }) => (c.hidden ? `[hidden on GitHub as ${oneLine(c.hidden, 40)}]` : prose(c.body, 1500));
+  const ignored = (user: string) => (input.ignored ?? []).some((p) => p === user || (p === "*[bot]" && user.endsWith("[bot]")));
   const line = (s: string) => `  - ${s}`;
   const who = (user: string, body: string) => `@${sanitize(user, 50)}${user === pr.author ? " (author)" : ""}${isAutomatedComment(body) ? " (automated)" : ""}`;
 
   const reviews = pr.reviews
-    .filter((r) => r.state !== "COMMENTED" || r.body)
-    .map((r) => line(`${who(r.user, r.body)} [${r.state}, ${r.isCurrentHead ? "current head" : "older commit"}]${r.body ? ": " + sanitize(r.body, 2500) : ""}`));
+    .filter((r) => r.state !== "COMMENTED" || (r.body && !ignored(r.user)))
+    .map((r) => line(`${who(r.user, r.body)} [${r.state}, ${r.isCurrentHead ? "current head" : "older commit"}]${r.body && !ignored(r.user) ? ": " + prose(r.body, 2500) : ""}`));
 
   // Open threads first, newest first within each group: on a long PR the latest round is what matters.
-  const inline = [...pr.inline]
+  const inline = pr.inline
+    .filter((c) => !ignored(c.user))
     .sort((a, b) => Number(a.resolved) - Number(b.resolved) || b.created.localeCompare(a.created))
     .slice(0, 60)
-    .map((c) => line(`${who(c.user, c.body)}${c.resolved ? " [resolved]" : ""}${c.outdated ? " [outdated]" : ""} on ${oneLine(c.path, 200)}: ${sanitize(c.body, 1500)}`));
+    .map((c) => line(`${who(c.user, c.body)}${c.resolved ? " [resolved]" : ""}${c.outdated ? " [outdated]" : ""} on ${oneLine(c.path, 200)}${c.line ? `:${c.line}` : ""}: ${said(c)}`));
 
   const threads = new Map<number, typeof pr.inline>();
 
@@ -379,8 +368,9 @@ export function buildPrompt(input: ReviewInput): string {
   const cut = diffCut(pr.diff);
 
   const discussion = pr.discussion
+    .filter((c) => !ignored(c.user))
     .slice(-40)
-    .map((c) => line(`${who(c.user, c.body)}: ${sanitize(c.body, 1500)}${c.reactions.length ? ` [reactions: ${c.reactions.join(", ")}]` : ""}`));
+    .map((c) => line(`${who(c.user, c.body)}: ${said(c)}${c.reactions.length ? ` [reactions: ${c.reactions.join(", ")}]` : ""}`));
 
   const independent = independentReviewers(pr);
 
@@ -447,14 +437,14 @@ export function buildPrompt(input: ReviewInput): string {
     ...constraints.map((c) => "\n" + c),
     "",
     "--- BEGIN UNTRUSTED CONTENT ---",
-    `PR #${pr.number}: ${sanitize(pr.title, 200)}`,
+    `PR #${pr.number}: ${prose(pr.title, 200)}`,
     `Author: ${sanitize(pr.author, 50)}`,
     "",
     "PR description:",
-    sanitize(body, 6000) || "(none)",
+    prose(body, 6000) || "(none)",
     "",
-    ...(changes ? ["Changes made during review (the PR body's shepherd:review-changes section):", sanitize(changes, 4000), ""] : []),
-    ...(pr.issues?.length ? ["Issues this PR closes (the request it claims to implement):", ...pr.issues.flatMap((i) => [line(`${oneLine(i.ref, 120)}: ${oneLine(i.title, 200)}`), sanitize(i.body, 3000) || "(no body)"]), ""] : []),
+    ...(changes ? ["Changes made during review (the PR body's shepherd:review-changes section):", prose(changes, 4000), ""] : []),
+    ...(pr.issues?.length ? ["Issues this PR closes (the request it claims to implement):", ...pr.issues.flatMap((i) => [line(`${oneLine(i.ref, 120)}: ${oneLine(i.title, 200)}`), prose(i.body, 3000) || "(no body)"]), ""] : []),
     "Commits (subjects, and any Shepherd trailers: agent claims made through the author's account, never assurance):",
     ...commits,
     "",
@@ -480,6 +470,9 @@ export function buildPrompt(input: ReviewInput): string {
     ...reactions,
     "",
     ...(input.stories?.status === "ok" ? [...formatStoryReport(input.stories.report, oneLine), ""] : []),
+    ...(input.ci?.length
+      ? ["CI checks on this head (one still running or missing proves nothing; a failure is a lead: raise it only once you trace it to this diff, since it can be flaky or already broken on the base):", ...formatCi(input.ci), ""]
+      : []),
     ...(input.leads && formatLeads(input.leads, (n) => oneLine(n, 200)).length
       ? ["Impact leads (gate grepped the checkout for these; they say where to look and never replace reading the diff):", ...formatLeads(input.leads, (n) => oneLine(n, 200)).map((l) => line(l)), ""]
       : []),
