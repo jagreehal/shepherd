@@ -7,7 +7,7 @@ import { parse as parseYaml, parseDocument, stringify } from "yaml";
 import { type Config, ConfigSchema, ghFetch, loadPolicy, PRESETS, TEAM_FILES, schemaLine } from "../config.ts";
 import { doctor } from "../doctor.ts";
 import { install, uninstall } from "../install.ts";
-import { workflowChoices } from "../../gate/src/policy.ts";
+import { workflowChoices } from "../../gate/src/workflows.ts";
 import { githubSetup, KEY_MODELS, modelProblem, pickModel } from "../setup.ts";
 import { addLens, sharedModelProblem, pluginRoots, detectStacks, stackLens, pinModel, repoLensFile } from "../lens.ts";
 import { BUNDLE_ROOT, ENTRY, bundleVersion, opts, positionals, skillsDest, commandsDest, repoRoot, report, orExit, MERGE_NOTE } from "../cli-context.ts";
@@ -42,7 +42,7 @@ export async function runSetup(): Promise<boolean> {
     }
 
     // The one workflow and the reviewer's policy. No --model: the reviewer reads models.loop, so a later --model moves it.
-    const gateArgs = ["init", ...(opts.upgrade ? ["--upgrade"] : []), ...(opts.environment ? ["--environment", opts.environment] : []), ...(opts["aws-region"] ? ["--region", opts["aws-region"]] : []), ...(opts["status-app"] ? ["--status-app"] : []), ...(opts["ci-fix"] ? ["--ci-fix"] : [])];
+    const gateArgs = ["init", ...(opts.upgrade ? ["--upgrade"] : []), ...(opts.environment ? ["--environment", opts.environment] : []), ...(opts["aws-region"] ? ["--region", opts["aws-region"]] : []), ...(opts["anthropic-oidc"] ? ["--anthropic-oidc"] : []), ...(opts["vertex-oidc"] ? ["--vertex-oidc"] : []), ...(opts["status-app"] ? ["--status-app"] : []), ...(opts["ci-fix"] ? ["--ci-fix"] : [])];
 
     if (spawnSync(process.execPath, [ENTRY, "gate", ...gateArgs], { cwd: repoRoot, stdio: "inherit" }).status !== 0) process.exitCode = 1;
   } else if (command === "init") {
@@ -125,12 +125,12 @@ export async function runSetup(): Promise<boolean> {
     if (wf.status !== 0) orExit(() => { throw new Error(`writing the workflows failed:\n${wf.stderr}`); });
     console.log(pick ? `model     ${pick.model} (${pick.why})` : `model     none found: set ${KEY_MODELS.map(([k]) => k).join(", ")} or pass --model provider/model`);
 
-    const secrets = (pick?.key ? [pick.key] : []).map((name) => ({ name, value: process.env[name]?.trim() || undefined }));
+    // The environment the workflow on disk names: one kept from before environments reads a repository secret.
+    const { environment, signIns } = workflowChoices(readFileSync(path.join(repoRoot, ".github/workflows/shepherd.yml"), "utf8"));
+    const secrets = (pick?.key && !(signIns.includes("anthropic") && pick.key === "ANTHROPIC_API_KEY") ? [pick.key] : []).map((name) => ({ name, value: process.env[name]?.trim() || undefined }));
 
     const view = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner,defaultBranchRef", "--jq", '.nameWithOwner + " " + .defaultBranchRef.name'], { cwd: repoRoot, encoding: "utf8" });
     const [repo = "", branch = ""] = view.status === 0 ? view.stdout.trim().split(" ") : [];
-    // The environment the workflow on disk names: one kept from before environments reads a repository secret.
-    const { environment } = workflowChoices(readFileSync(path.join(repoRoot, ".github/workflows/shepherd.yml"), "utf8"));
     const place = environment ? ` in the "${environment}" environment, which only ${branch} can use` : "";
     const ask = () => opts.yes || (process.stdin.isTTY === true && /^(y|yes|)$/i.test((prompt(`\nOn ${repo}: set ${secrets.map((x) => x.name).join(" and ")}${place}? [Y/n]`) ?? "n").trim()));
     const todo: string[] = [];

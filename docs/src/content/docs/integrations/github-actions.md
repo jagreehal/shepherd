@@ -41,6 +41,8 @@ bunx @jagreehal/shepherd workflows --model bedrock:minimax.minimax-m2.5 --aws-re
 
 - **`--model`**: writes the model to `.shepherd/config.yml` as `models.loop`, so you review and version it with the rest of the policy, and Shepherd reads it from the default branch. The `SHEPHERD_MODEL` variable overrides it, and `model:` under `review:` overrides `models.loop`. To try a model without a pull request, set the variable.
 - **`--environment <name>`**: runs the review job in that GitHub environment instead of `shepherd`. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only the default branch: **Protected branches only** lets every protected branch in. Store the model keys there, not as repository secrets.
+- **`--anthropic-oidc`**: runs Claude [without a stored key](#run-claude-without-a-stored-key).
+- **`--vertex-oidc`**: runs [Claude on Google Vertex AI](#run-claude-on-google-vertex-ai), without a stored key.
 - **`--status-app`**: has a GitHub App [sign the status](#sign-the-status-with-a-github-app).
 - **`--ci-fix`**: adds the workflow that [fixes findings from a comment](#fix-findings-from-a-comment).
 - **`--aws-region`**: sets the Bedrock region.
@@ -74,6 +76,35 @@ Fix each line marked `fail`. `doctor` checks that the review runs from the defau
 Open a pull request that isn't a draft, or comment `/review` on an open one. Within a few minutes, the `shepherd` workflow run posts one review and sets the `shepherd` status on the pull request's head. The run's `gate-evidence-<pr>` artifact holds the review's evidence as JSON.
 
 If no review appears, see [A review didn't run](/shepherd/operations/troubleshooting/#a-review-didnt-run).
+
+### Run Claude without a stored key
+
+With an `anthropic/` model, the review can exchange its GitHub identity for a short-lived Anthropic token, through [workload identity federation](https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions), so you store no API key:
+
+1. In the Claude Console, open [Workload identity](https://platform.claude.com/keys/workload-identity) and connect GitHub Actions. Match the subject `repo:<owner>/<repo>:environment:shepherd`, with your own environment's name if you chose one, and the audience `https://api.anthropic.com`.
+2. Set the `ANTHROPIC_FEDERATION_RULE_ID` and `ANTHROPIC_ORGANIZATION_ID` variables on the `shepherd` environment. If the rule covers more than one workspace, set `ANTHROPIC_WORKSPACE_ID` too.
+3. Run `shepherd workflows --upgrade --anthropic-oidc`, and merge the change.
+4. Delete the `ANTHROPIC_API_KEY` secret. While it's set, the review uses it instead.
+
+### Run Claude on Google Vertex AI
+
+With a `vertex/` model, the review signs in to Google Cloud with its GitHub identity, so you store no key:
+
+1. Enable the Claude model in your Google Cloud project, and [connect GitHub Actions through workload identity federation](https://github.com/google-github-actions/auth#setup). Limit the provider to the subject `repo:<owner>/<repo>:environment:shepherd`, with your own environment's name if you chose one, and grant its identity the **Vertex AI User** role.
+2. On the `shepherd` environment, set the `GCP_WORKLOAD_IDENTITY_PROVIDER` variable to the provider's full name. If the provider acts as a service account, set `GCP_SERVICE_ACCOUNT` too.
+3. Name the model and the project in `.shepherd/config.yml`. `vertex_region` is `global` unless you set it:
+
+   ```yaml
+   review:
+     model: vertex/claude-opus-5@default
+     provider:
+       vertex_project: my-project
+       vertex_region: europe-west1
+   ```
+
+4. Run `shepherd workflows --upgrade --vertex-oidc`, and merge the change.
+
+Shepherd runs only Claude models on Vertex AI. On your machine, `gcloud auth application-default login` signs you in, and `ANTHROPIC_VERTEX_PROJECT_ID` and `CLOUD_ML_REGION` override the project and region.
 
 ## What runs
 
@@ -119,9 +150,15 @@ The `review` job can still set the `shepherd` status, so you trust the package i
 Anyone who can push can add a workflow to a branch, or set a repository variable. These keep the model key from both:
 
 - **Environment**: only the default branch can use the environment that holds the key, so a workflow on another branch gets nothing.
-- **Endpoints**: Shepherd reads the addresses it sends keys to from `.shepherd/config.yml` on the default branch: `provider.base_url`, `provider.anthropic_base_url` and `telemetry.endpoint`, under `review:`. The workflow ignores variables for them.
+- **Endpoints**: Shepherd reads the addresses it sends keys to from `.shepherd/config.yml` on the default branch: `provider.base_url`, `provider.anthropic_base_url`, `provider.vertex_project`, `provider.vertex_region` and `telemetry.endpoint`, under `review:`. The workflow ignores variables for them.
 
 ## What it reads
+
+Beside the code, the review reads the pull request as a person sees it on GitHub:
+
+- **CI results**: each check on the head, and the log around the last error for up to three failed Actions jobs. A failure is a lead: the review raises it only when it traces it to the change. It doesn't wait for a check that is still running.
+- **Descriptions and comments**: without the text GitHub doesn't show, which could carry instructions nobody sees: HTML comments, invisible characters, image alt text, link titles and HTML attributes. A comment someone hid on GitHub shows only that it was hidden, and why.
+- **Comments you leave out**: list noisy logins in `ignore_comments_from` under `review:`, such as `renovate[bot]`, or `*[bot]` for every bot. The review doesn't read what they say. A review that requests changes, and any open thread, still counts.
 
 The review reads the pull request's diff, the checkout, and your house rules from the default branch: `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `CONTRIBUTING.md` and `CODING_STANDARDS.md`.
 
@@ -231,7 +268,7 @@ Any workflow in the repository can set a commit status, so someone who can push 
 
 ## Fix findings from a comment
 
-With the fix workflow installed, someone who can push comments `/fix` on a pull request, and Shepherd fixes its own open findings there in one commit. It never starts by itself. [Follow a pull request from review to merge](/shepherd/guides/worked-example/) shows a real one.
+With the fix workflow installed, someone who can push comments `/fix` on a pull request, and Shepherd fixes its own open findings there, and the CI jobs that failed, in one commit. On an issue, `/fix` [makes the change the issue asks for](#make-the-change-an-issue-asks-for). It never starts by itself. [Follow a pull request from review to merge](/shepherd/guides/worked-example/) shows a real one.
 
 To set it up:
 
@@ -257,6 +294,22 @@ Shepherd leaves these to you:
 - **Risky changes**: files in a sensitive area, such as authentication, billing, migrations or a public API, and any other area under `scrutiny` or `deny` in your review policy. A second run then reads the finished patch. If it changes how something like data deletion or concurrency behaves, or the run can't tell, Shepherd pushes nothing and describes the fix in its comment. Where `backends` names a second model with an API key, that model does the check.
 - **Files that decide what runs or how it's reviewed**: workflows, `.shepherd/`, CODEOWNERS, hooks, agent and editor settings, package manifests and lockfiles.
 - **Forks**, and a branch someone pushed to while the fix ran. Comment `/fix` again for the new head.
+
+### Failed CI jobs
+
+`/fix` reads the log around the last error for up to three failed GitHub Actions jobs on the pull request's head. It changes code only when it traces the failure to the pull request, and never edits a test only to make a job pass. Before it changes any file, it reads the house rules nearest that file. A flaky job, a runner failure or a log that names no cause is left to you, with what the log shows. Wait for CI to finish first: `/fix` doesn't wait for a job that is still running.
+
+### Make the change an issue asks for
+
+Comment `/fix` on an issue, with anything you want to add after it:
+
+```text
+/fix keep the old flag working
+```
+
+Shepherd reads the issue's title and description and your comment, but not the other comments. It pushes one commit to a new `shepherd/issue-<number>-<run>` branch and replies with a link that opens the pull request. You open it, because the review refuses a pull request that a bot opened. Your CI and the review then run as on any other, and someone who can push has to approve it.
+
+The limits above apply. Shepherd pushes nothing when the request is unclear or risky, or when it needs a file it can't change, and says why. It can't run your tests or install a package, so keep to small, well-described changes.
 
 ## Who owns Shepherd's setup
 

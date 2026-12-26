@@ -91,7 +91,24 @@ Name the model in `.shepherd/config.yml`, so the review checks a change to it li
 shepherd models pin loop bedrock:minimax.minimax-m2.5   # or: shepherd workflows --model ..., shepherd init --model ...
 ```
 
-Add the provider's key as a secret under its usual name. [Environment and credentials](/shepherd/reference/environment/) lists them. Bedrock can use OIDC instead of a key: `shepherd gate init --aws-oidc` and the `AWS_ROLE_ARN` variable.
+Add the provider's key as a secret under its usual name. [Environment and credentials](/shepherd/reference/environment/) lists them. Bedrock can use OIDC instead of a key: `shepherd gate init --aws-oidc` and the `AWS_ROLE_ARN` variable. Claude can run [without a stored key](/shepherd/integrations/github-actions/#run-claude-without-a-stored-key) too.
+
+### Claude on Google Vertex AI
+
+Use a `vertex/` model and name your project in the policy. [Run Claude on Google Vertex AI](/shepherd/integrations/github-actions/#run-claude-on-google-vertex-ai) has the steps.
+
+### Claude in Microsoft Foundry
+
+Point the `anthropic/` provider at your Foundry resource, and store the resource's API key as `ANTHROPIC_API_KEY`:
+
+```yaml
+review:
+  model: anthropic/<your deployment name>
+  provider:
+    anthropic_base_url: https://<resource>.services.ai.azure.com/anthropic
+```
+
+Foundry's Entra ID sign-in isn't supported.
 
 ## Prices and the review's budget
 

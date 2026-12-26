@@ -302,6 +302,15 @@
         "type": "string"
       }
     },
+    "ignore_comments_from": {
+      "default": [],
+      "description": "Logins whose comments the reviewer does not read, such as renovate[bot]; *[bot] is every bot. Their open threads and review states still count.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "long_lived_branches": {
       "default": [
         "main",
@@ -532,6 +541,14 @@
         "anthropic_base_url": {
           "type": "string",
           "format": "uri"
+        },
+        "vertex_project": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9:.-]*$"
+        },
+        "vertex_region": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
         }
       },
       "additionalProperties": false

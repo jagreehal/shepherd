@@ -1,7 +1,7 @@
 // Run one test command so that nothing it starts outlives it: its own process group, killed whole when it exits, times
 // out, prints too much or is interrupted, and every process carrying its tag killed after. pin's runs go through here.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -55,8 +55,7 @@ export function killTagged(tag: string): string | null {
  * a `..` that climbs out of the checkout itself (repo/../shared) leaves the value as it was.
  */
 export function relocate(from: string, to: string) {
-  // The OS's realpath, not Node's: Node collapses `..` by spelling first, the kernel follows each link before it.
-  const real = realpathSync.native(from);
+  const checkout = statSync(from, { bigint: true });
 
   let top: string;
 
@@ -68,7 +67,10 @@ export function relocate(from: string, to: string) {
 
   const resolves = (p: string) => {
     try {
-      return realpathSync.native(p) === real;
+      // By identity, not realpath: Bun's collapses `link/..` by spelling, and the kernel follows the link first.
+      const at = statSync(p, { bigint: true });
+
+      return at.ino === checkout.ino && at.dev === checkout.dev;
     } catch {
       return false;
     }
