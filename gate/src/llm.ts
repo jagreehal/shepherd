@@ -3,6 +3,7 @@
 // calling is the one capability every supported provider shares.
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createBedrockAnthropic } from "@ai-sdk/amazon-bedrock/anthropic";
+import { createVertexAnthropic } from "@ai-sdk/google-vertex/anthropic";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -23,6 +24,7 @@ import { DEFAULT_GUARD as DEFAULT_GUARD_SETTINGS, guardShorthand, setting } from
 import { gitEnv, gitSafe } from "./git-safe.ts";
 import { callTimeout } from "./github.ts";
 import { Effort, Pricing } from "./policy.ts";
+import { hasWorkloadIdentity, workloadIdentityFetch } from "./workload-identity.ts";
 
 export { PROVIDER_ENV } from "./env.ts";
 
@@ -97,7 +99,7 @@ function loadPricing(): void {
   pricingLoadedFor = raw;
 }
 
-const PROVIDERS = ["anthropic", "bedrock", "openai", "opencode", "opencode-go", "openrouter", "groq", "mistral", "deepseek", "gateway", "openai-compatible", "ollama"] as const;
+const PROVIDERS = ["anthropic", "bedrock", "vertex", "openai", "opencode", "opencode-go", "openrouter", "groq", "mistral", "deepseek", "gateway", "openai-compatible", "ollama"] as const;
 
 type Provider = (typeof PROVIDERS)[number];
 
@@ -106,14 +108,16 @@ export type ModelRef = { provider: Provider; model: string };
 
 const isProvider = (p: string): p is Provider => PROVIDERS.some((known) => known === p);
 
+/** OpenCode's names for two providers, so one SHEPHERD_MODEL serves the loop and the gate. */
+const OPENCODE_NAMES = new Map([["amazon-bedrock", "bedrock"], ["google-vertex", "vertex"]]);
+
 /**
  * `provider/model` (or `provider:model`), split at the first separator; Bedrock ids carry colons of their own, and the
  * separator only counts when what precedes it is a known provider. A bare id is Anthropic.
  */
 export function parseModelId(id: string): ModelRef {
   const at = id.search(/[/:]/);
-  // OpenCode's name for Bedrock, so one SHEPHERD_MODEL serves the loop and the gate
-  const provider = id.slice(0, at) === "amazon-bedrock" ? "bedrock" : id.slice(0, at);
+  const provider = OPENCODE_NAMES.get(id.slice(0, at)) ?? id.slice(0, at);
 
   if (at > 0 && isProvider(provider)) return { provider, model: id.slice(at + 1) };
 
@@ -134,6 +138,7 @@ export function anthropicBaseURL(raw = setting("anthropic_base_url")): string | 
 const KEY_ENV: Record<Provider, string> = {
   anthropic: "ANTHROPIC_API_KEY",
   bedrock: "AWS_BEARER_TOKEN_BEDROCK",
+  vertex: "GOOGLE_APPLICATION_CREDENTIALS", // a credentials file, which Google's sign-in step writes
   openai: "OPENAI_API_KEY",
   "openai-compatible": "OPENAI_COMPATIBLE_API_KEY",
   opencode: "OPENCODE_API_KEY",
@@ -168,6 +173,10 @@ export function keySource(modelId: string, env: Record<string, string | undefine
       return `no key needed; ${error instanceof Error ? error.message : String(error)}`;
     }
   }
+
+  if (provider === "anthropic" && hasWorkloadIdentity(env)) return "Anthropic workload identity";
+
+  if (provider === "vertex") return "Google application default credentials";
 
   return provider === "bedrock" ? "AWS credential chain" : `no key: set ${own}`;
 }
@@ -251,6 +260,17 @@ export function languageModel(id: string, session: string): LanguageModel {
       return model.includes("anthropic.") ? createBedrockAnthropic(aws)(model) : createAmazonBedrock(aws)(model);
     }
 
+    case "vertex": {
+      const project = setting("vertex_project");
+
+      if (!project) throw new Error("vertex/ models need provider.vertex_project in the policy (or ANTHROPIC_VERTEX_PROJECT_ID on a local run), the Google Cloud project that runs them");
+
+      if (!model.startsWith("claude-")) throw new Error(`vertex/ runs Claude models only, not ${model}`);
+
+      // Google's default credentials: the file the workflow's sign-in step writes, or a local `gcloud auth application-default login`.
+      return createVertexAnthropic({ project, location: setting("vertex_region"), headers })(model);
+    }
+
     case "opencode":
     case "opencode-go": {
       const baseURL = OPENCODE[provider];
@@ -287,7 +307,8 @@ export function languageModel(id: string, session: string): LanguageModel {
     case "gateway":
       return apiKey ? createGateway({ apiKey })(model) : gateway(model);
     case "anthropic":
-      return createAnthropic({ baseURL: anthropicBaseURL(), apiKey, headers })(model);
+      // The fetch replaces the placeholder with each token it exchanges.
+      return createAnthropic({ baseURL: anthropicBaseURL(), headers, ...(!apiKey && hasWorkloadIdentity() ? { authToken: "workload-identity", fetch: workloadIdentityFetch() } : { apiKey }) })(model);
   }
 }
 

@@ -30,7 +30,7 @@ export type PrStatus = { stage: Stage; lines: string[]; next: string };
 const short = (sha: string) => sha.slice(0, 7);
 
 /** A finished check that is not green. Listed by what passes, so action_required, stale or a new conclusion blocks. */
-export const isRed = (r: Run) => r.status === "completed" && !/^(success|neutral|skipped)$/.test(r.conclusion);
+export const isRed = (r: Pick<Run, "status" | "conclusion">) => r.status === "completed" && !/^(success|neutral|skipped)$/.test(r.conclusion);
 
 /** Shepherd's own review workflow, by the name its template gives it (and the older gate names): `api-gateway` is CI. */
 export const isGateRun = (name: string) => /^shepherd(-gate(-edited|-actions)?)?$/.test(name);

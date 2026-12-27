@@ -36,6 +36,8 @@ const SETTINGS = {
   region: { key: "provider.region", env: ["AWS_REGION"], from: (p: Settings) => p.provider?.region, fallback: "" },
   base_url: { key: "provider.base_url", env: ["OPENAI_COMPATIBLE_BASE_URL"], from: (p: Settings) => p.provider?.base_url, fallback: "" },
   anthropic_base_url: { key: "provider.anthropic_base_url", env: ["ANTHROPIC_BASE_URL"], from: (p: Settings) => p.provider?.anthropic_base_url, fallback: "" },
+  vertex_project: { key: "provider.vertex_project", env: ["ANTHROPIC_VERTEX_PROJECT_ID"], from: (p: Settings) => p.provider?.vertex_project, fallback: "" },
+  vertex_region: { key: "provider.vertex_region", env: ["CLOUD_ML_REGION"], from: (p: Settings) => p.provider?.vertex_region, fallback: "global" },
   // A partial `guard:` keeps the default for every rule it leaves out.
   guard: { key: "guard", env: [], from: (p: Settings) => p.guard && guardShorthand({ ...DEFAULT_GUARD, ...p.guard }), fallback: guardShorthand(DEFAULT_GUARD) },
   max_output_tokens: { key: "max_output_tokens", env: [], from: (p: Settings) => p.max_output_tokens?.toString(), fallback: "" },

@@ -64,6 +64,7 @@ function byStatus(text: string): string | undefined {
 const BILLING_PAGE = new Map([
   ["anthropic", "https://platform.claude.com/settings/billing"],
   ["bedrock", "https://console.aws.amazon.com/billing/home"],
+  ["vertex", "https://console.cloud.google.com/billing"],
   ["openai", "https://platform.openai.com/settings/organization/billing/overview"],
   ["opencode", "https://opencode.ai/zen"],
   ["opencode-go", "https://opencode.ai/go"],

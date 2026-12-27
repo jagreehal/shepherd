@@ -121,7 +121,7 @@ Post one of these as a comment on the pull request:
 | --- | --- |
 | `/review` | Reviews the pull request's current head from scratch |
 | `/gate` | Same as `/review` |
-| `/fix` | Fixes Shepherd's open findings in one commit, where [the fix workflow](/shepherd/integrations/github-actions/#fix-findings-from-a-comment) is set up |
+| `/fix` | Fixes Shepherd's open findings and failed CI jobs in one commit, where [the fix workflow](/shepherd/integrations/github-actions/#fix-findings-from-a-comment) is set up |
 
 For a comment command to take effect, all of these have to hold:
 

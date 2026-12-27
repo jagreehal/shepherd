@@ -115,6 +115,7 @@ export const PolicySchema = z
     stories: StoriesPolicySchema.optional().describe("Judgment-layer, never a gate; a scenario the report measures checking less than the base branch holds an approval for a person. Absent = no test evidence read from CI."),
     scrutiny: z.record(z.string(), z.object({ description: z.string().optional(), paths: z.array(z.string()), instruction: z.string() })).default({}).describe("Paths the reviewer looks at harder, with what to check. Never changes a gate."),
     reviewer_bots: z.array(z.string()).default([]).describe("Review bots whose fresh 👀 reaction gate briefly waits on."),
+    ignore_comments_from: z.array(z.string().min(1)).default([]).describe('Logins whose comments the reviewer does not read, such as renovate[bot]; *[bot] is every bot. Their open threads and review states still count.'),
     long_lived_branches: z.array(z.string().min(1)).default(["main", "master", "develop", "release", "release/*", "staging"]).describe("Long-lived branches (globs): a PR whose commits mostly sit on one of these, other than its base, was opened against the wrong base."),
     reviewer_checks: z.array(z.string()).default([]).describe("Review services that report progress as a check run on the head, such as Claude Code Review."),
     rules: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/), RulePackSchema).default({}).describe('Team rule packs: SKILL.md files whose "## Review" rules the reviewer applies to matching files.'),
@@ -125,7 +126,7 @@ export const PolicySchema = z
     model: z.string().min(1).optional().describe("The reviewer model, provider/model. Overridden by SHEPHERD_MODEL."),
     backends: z.array(z.string().min(1)).min(1).optional().describe("Primary backend, then a second opinion."),
     pricing: Pricing.optional().describe("Prices per million tokens for each model you use. Shepherd ships no prices: without one, the $ budget is inactive and costs show as unpriced."),
-    provider: z.object({ region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/, "an AWS region such as eu-west-1").optional(), base_url: z.url({ protocol: /^https?$/ }).optional(), anthropic_base_url: z.url({ protocol: /^https?$/ }).optional() }).strict().optional(),
+    provider: z.object({ region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/, "an AWS region such as eu-west-1").optional(), base_url: z.url({ protocol: /^https?$/ }).optional(), anthropic_base_url: z.url({ protocol: /^https?$/ }).optional(), vertex_project: z.string().regex(/^[a-z][a-z0-9:.-]*$/, "a Google Cloud project id").optional(), vertex_region: z.string().regex(/^[a-z0-9-]+$/, "a Google Cloud region such as europe-west1, or global").optional() }).strict().optional(),
     guard: z
       .object({
         budget_usd: z.number().positive(),
@@ -1389,12 +1390,6 @@ export function runGates(policy: Policy, pr: PRMeta): GateRun {
   return { gates, denied, ...t };
 }
 
-/**
- * A workflow template with its Bedrock OIDC lines turned on: every `#aws-oidc ` prefix removed, which grants
- * `id-token: write` and adds the step that exchanges it for the AWS_ROLE_ARN role's credentials.
- */
-export const enableAwsOidc = (template: string) => template.replace(/^(\s*)#aws-oidc /gm, "$1");
-
 /** The bundled policy with the settings `gate init` was given written in, so a first run needs only the secret. */
 export function policyWithSettings(text: string, s: { model?: string; region?: string; pricing?: z.infer<typeof Pricing> }): string {
   const lines = [
@@ -1412,43 +1407,3 @@ export function policyWithSettings(text: string, s: { model?: string; region?: s
 
 /** This package's version: what `gate init` pins the workflow to, and what every review records. */
 export const SHEPHERD_VERSION = z.object({ version: z.string() }).parse(JSON.parse(readFileSync(path.join(DEFAULTS_DIR, "..", "package.json"), "utf8"))).version;
-
-const JobEnvironment = z.union([z.string(), z.object({ name: z.string() }).transform((e) => e.name)]);
-
-const InstalledJobs = z.object({ jobs: z.record(z.string(), z.object({ environment: JobEnvironment.optional() }).loose()) }).loose();
-
-/** The environment a workflow's job runs in, read as YAML: `environment: "ai-review"` and `{ name: … }` both count. */
-const environmentOf = (workflow: string) => Object.values(InstalledJobs.parse(parseYaml(workflow)).jobs).find((j) => j.environment)?.environment;
-
-/** The GitHub environment a new workflow's review job runs in: the one place the model key is stored. */
-export const REVIEW_ENVIRONMENT = "shepherd";
-
-/** The choices an installed workflow was written with, so `gate init --upgrade` keeps them on today's template. */
-export function workflowChoices(installed: string) {
-  return {
-    awsOidc: /^\s*id-token: write/m.test(installed),
-    environment: environmentOf(installed),
-    region: /vars\.AWS_REGION \|\| '([a-z0-9-]+)'/.exec(installed)?.[1],
-    statusApp: /^\s*uses: actions\/create-github-app-token@/m.test(installed),
-  };
-}
-
-/**
- * A workflow template as `gate init` writes it: pinned to this gate, with OIDC or the GitHub App that signs the check
- * turned on, and the review job in a GitHub environment when asked. An environment's secrets reach only the jobs that
- * name it, so the model key stays out of every other workflow. The App's key lives there too, so settle joins it.
- */
-export function installWorkflow(template: string, o: { awsOidc?: boolean; environment?: string; region?: string; statusApp?: boolean } = {}): string {
-  if (o.environment !== undefined && !/^[\w.-]+$/.test(o.environment)) throw new Error(`--environment: not a GitHub environment name: ${o.environment}`);
-
-  if (o.region !== undefined && !/^[a-z]{2}(-[a-z]+)+-\d$/.test(o.region)) throw new Error(`--region: not an AWS region: ${o.region}`);
-  // The OIDC step runs before gate reads its policy, so it gets the region written in, under the variable.
-  const regional = o.region ? template.replace("aws-region: ${{ vars.AWS_REGION }}", `aws-region: \${{ vars.AWS_REGION || '${o.region}' }}`) : template;
-  // A SHEPHERD_VERSION repository variable overrides the pin, so a bump needs no workflow edit.
-  const pinned = regional.replace(/^(\s*SHEPHERD_VERSION: )(?:\$\{\{ vars\.SHEPHERD_VERSION \|\| '[^']*' \}\}|\S+)/m, (_, lead: string) => `${lead}\${{ vars.SHEPHERD_VERSION || '${SHEPHERD_VERSION}' }}`);
-  const signed = o.statusApp ? pinned.replace(/^(\s*)#status-app /gm, "$1").replace(/^ {4}needs: review$/m, "    needs: [review, pending]") : pinned;
-  // `deployment: false`: the environment's secrets without a deployment record for every review.
-  const placed = o.environment ? signed.replace(o.statusApp ? /^( {4}runs-on: .*\n)/gm : /^( {4}runs-on: .*\n)/m, `$1    environment: { name: ${o.environment}, deployment: false } # its secrets hold the keys\n`) : signed;
-
-  return o.awsOidc ? enableAwsOidc(placed) : placed;
-}

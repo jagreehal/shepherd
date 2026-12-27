@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import type { Anchored } from "./inline.ts";
+import { scrub } from "./redact.ts";
 import type { FetchPinned, PRFile } from "./policy.ts";
 
 /** The image automated headers open with: shepherd's face, the docs favicon. A branch URL, so every release shows the same one. */
@@ -164,6 +165,17 @@ const CheckRuns = z.object({ check_runs: z.array(z.object({ name: z.string(), st
 export const checkRuns = (repo: string, sha: string, name: string, cwd: string) =>
   call(CheckRuns, ["api", `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`], cwd).check_runs;
 
+const HeadCheck = z.object({ id: z.number(), name: z.string(), status: z.string(), conclusion: z.string().nullable(), app: z.object({ slug: z.string() }).nullable() });
+
+export type HeadCheck = z.infer<typeof HeadCheck>;
+
+/** Every check run on a commit, the latest of each. */
+export const headChecks = (repo: string, sha: string, cwd: string): HeadCheck[] =>
+  z.array(z.object({ check_runs: z.array(HeadCheck) })).parse(JSON.parse(gh(["api", "--paginate", "--slurp", `repos/${repo}/commits/${sha}/check-runs?per_page=100`], cwd))).flatMap((p) => p.check_runs);
+
+/** One Actions job's log. A job's check run has the job's id. */
+export const jobLog = (repo: string, id: number, cwd: string) => gh(["api", `repos/${repo}/actions/jobs/${id}/logs`], cwd);
+
 const RepoView = z.object({ nameWithOwner: z.string(), defaultBranchRef: z.object({ name: z.string() }) });
 
 const Pull = z.object({
@@ -192,13 +204,13 @@ export const ThreadNode = z.object({
   line: z.number().nullable().default(null), // where it sits on the head; null once the code under it changed
   originalLine: z.number().nullable().default(null), // where it was posted
   resolvedBy: Login.nullish(),
-  comments: z.object({ totalCount: z.number(), nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string() }).nullable(), url: z.string().optional(), body: z.string(), createdAt: z.string(), originalCommit: z.object({ oid: z.string() }).nullable().default(null) })) }),
+  comments: z.object({ totalCount: z.number(), nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string() }).nullable(), url: z.string().optional(), body: z.string(), createdAt: z.string(), isMinimized: z.boolean().optional(), minimizedReason: z.string().nullish(), originalCommit: z.object({ oid: z.string() }).nullable().default(null) })) }),
 });
 
 const ThreadPage = z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ reviewThreads: z.object({ nodes: z.array(ThreadNode) }) }) }) }) });
 
 // REST lists inline comments without their thread's resolution, so threads come from GraphQL.
-const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine resolvedBy{login} comments(first:50){totalCount nodes{author{login __typename} url body createdAt originalCommit{oid}}}}}}}}`;
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine resolvedBy{login} comments(first:50){totalCount nodes{author{login __typename} url body createdAt isMinimized minimizedReason originalCommit{oid}}}}}}}}`;
 
 const IssueNode = z.object({
   number: z.number(),
@@ -216,7 +228,26 @@ const ISSUES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor
 
 const CommitRow = z.object({ sha: z.string(), commit: z.object({ message: z.string() }) });
 
-const CommentRow = z.object({ user: Login, body: z.string(), created_at: z.string(), reactions: z.record(z.string(), z.union([z.number(), z.string()])).optional() });
+const CommentRow = z.object({ id: z.number(), user: Login, body: z.string(), created_at: z.string(), reactions: z.record(z.string(), z.union([z.number(), z.string()])).optional() });
+
+// REST does not say which comments someone hid.
+const HiddenPages = z.array(z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ comments: z.object({ nodes: z.array(z.object({ databaseId: z.number(), isMinimized: z.boolean(), minimizedReason: z.string().nullish() })) }) }) }) }) }));
+
+const HIDDEN_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{databaseId isMinimized minimizedReason}}}}}`;
+
+/** Why a hidden comment was hidden, in GitHub's words; undefined for one that shows. */
+const hiddenAs = (c: { isMinimized?: boolean | undefined; minimizedReason?: string | null | undefined }) => (c.isMinimized ? c.minimizedReason || "hidden" : undefined);
+
+/** The PR's discussion comments someone hid on GitHub, by id, with the reason. */
+function hiddenComments(owner: string, name: string, number: number, cwd: string): Map<number, string> {
+  const pages = HiddenPages.parse(JSON.parse(gh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${HIDDEN_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`], cwd)));
+
+  return new Map(pages.flatMap((p) => p.data.repository.pullRequest.comments.nodes).flatMap((c) => {
+    const why = hiddenAs(c);
+
+    return why ? [[c.databaseId, why] as const] : [];
+  }));
+}
 
 const ReactionRow = z.object({ user: Login, content: z.string(), created_at: z.string() });
 
@@ -238,7 +269,7 @@ export const threadLogin = (c: Thread["comments"]["nodes"][number]) => (c.author
 export type Review = { user: string; state: string; body: string; commit: string; isCurrentHead: boolean };
 
 /** One comment in a review thread; `thread` groups comments of the same thread. */
-export type InlineComment = { user: string; path: string; body: string; outdated: boolean; resolved: boolean; thread: number; created: string };
+export type InlineComment = { user: string; path: string; line?: number | null; body: string; outdated: boolean; resolved: boolean; thread: number; created: string; hidden?: string | undefined };
 
 /** A finding from an earlier review whose thread is still open and holds only our comments. `line` is null once the code under it changed. */
 export type OpenFinding = { id: string; path: string; line: number | null; body: string };
@@ -246,7 +277,8 @@ export type OpenFinding = { id: string; path: string; line: number | null; body:
 /** A finding an earlier review raised and a later one ruled fixed, with the link to its thread. */
 export type FixedFinding = { path: string; line: number | null; url: string; body: string };
 
-export type Comment = { user: string; body: string; created: string; reactions: string[] };
+/** `hidden`: why someone hid the comment on GitHub, when they did. */
+export type Comment = { user: string; body: string; created: string; reactions: string[]; hidden?: string | undefined };
 
 export type PR = {
   /** owner/name, as fetchPR read it: every later call on this PR reuses it instead of asking again. */
@@ -310,6 +342,16 @@ function closingIssues(owner: string, name: string, number: number, cwd: string)
   const pages = IssuesPages.parse(JSON.parse(gh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${ISSUES_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`], cwd)));
 
   return sameRepoIssues(pages, `${owner}/${name}`, (issue) => paginated(z.object({ name: z.string() }), `repos/${owner}/${name}/issues/${issue}/labels`, cwd).map((l) => l.name));
+}
+
+const IssueText = z.object({ title: z.string(), body: z.string().nullable() });
+
+/** An issue as `/fix` reads it, with any credential in it removed, and the branch a change for it starts from. */
+export function fetchIssue(number: number, cwd: string) {
+  const repo = call(RepoView, ["repo", "view", "--json", "nameWithOwner,defaultBranchRef"], cwd);
+  const issue = call(IssueText, ["api", `repos/${repo.nameWithOwner}/issues/${number}`], cwd);
+
+  return { defaultBranch: repo.defaultBranchRef.name, title: scrub(issue.title), body: scrub(issue.body ?? "") };
 }
 
 export function repoSlug(cwd: string): string {
@@ -387,6 +429,7 @@ export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR
   const notOurs = <T extends { user: { login: string } }>(rows: T[]) => rows.filter((r) => !exclude.includes(r.user.login));
   const [owner = "", name = ""] = repo.nameWithOwner.split("/");
   const threads = reviewThreads(repo.nameWithOwner, number, cwd);
+  const hidden = hiddenComments(owner, name, number, cwd);
 
   return {
     repo: repo.nameWithOwner,
@@ -422,7 +465,7 @@ export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR
     })),
     inline: threads.flatMap((t, thread) =>
       t.comments.nodes
-        .map((c) => ({ user: threadLogin(c), path: t.path, body: c.body, outdated: t.isOutdated, resolved: t.isResolved, thread, created: c.createdAt }))
+        .map((c) => ({ user: threadLogin(c), path: t.path, line: t.line, body: c.body, outdated: t.isOutdated, resolved: t.isResolved, thread, created: c.createdAt, hidden: hiddenAs(c) }))
         // Our own findings, whatever login posted them, as for reviews below: an App token's login is not `exclude`.
         .filter((c) => !exclude.includes(c.user) && !isOwnBot(c.user, c.body)),
     ),
@@ -433,6 +476,7 @@ export function fetchPR(number: number, cwd: string, exclude: string[] = []): PR
       body: c.body,
       created: c.created_at,
       reactions: reactionList(c.reactions),
+      hidden: hidden.get(c.id),
     })),
     reactions: prReactions(base, number, cwd),
     commits: prCommits(base, number, cwd),
@@ -862,32 +906,6 @@ export function resolveIfOurs(id: string, botLogin: string, cwd: string): boolea
 
   return true;
 }
-
-/** Deterministic redaction of anything that could be a credential before it reaches GitHub. */
-export function scrub(text: string): string {
-  const keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "AI_GATEWAY_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "TYPESAFE_API_KEY", "OTEL_EXPORTER_OTLP_HEADERS", "SHEPHERD_NOTIFY_WEBHOOK", "OPENAI_COMPATIBLE_API_KEY", "DEEPSEEK_API_KEY", "OLLAMA_API_KEY"];
-
-  const values = keys.flatMap((k) => {
-    const v = process.env[k];
-
-    return v ? [v] : [];
-  }).sort((a, b) => b.length - a.length);
-
-  for (const v of values) text = text.split(v).join("[redacted]");
-
-  return text.replace(/\b(sk-(?:ant-|proj-|svcacct-)?[\w-]{20,}|gsk_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, "[redacted]");
-}
-
-type EvidenceValue = string | number | boolean | null | undefined | EvidenceValue[] | { [key: string]: EvidenceValue };
-
-type EvidenceBundle = { [key: string]: EvidenceValue };
-
-/** Redact string values before JSON escaping so evidence preserves its structure. */
-export const scrubJson = (value: EvidenceBundle): string => JSON.stringify(value, (_k, v) => {
-  const text = z.string().safeParse(v);
-
-  return text.success ? scrub(text.data) : v;
-}, 2);
 
 export type Sweep = {
   /** The review this run just posted; never dismissed. */

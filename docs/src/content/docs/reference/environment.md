@@ -13,12 +13,13 @@ Each provider reads its key from its usual variable. Find your model's prefix in
 
 | Provider prefix | Key |
 | --- | --- |
-| `anthropic/` | `ANTHROPIC_API_KEY` |
+| `anthropic/` | `ANTHROPIC_API_KEY`; or [no key, through workload identity](/shepherd/integrations/github-actions/#run-claude-without-a-stored-key) |
 | `openai/` | `OPENAI_API_KEY` |
 | `opencode/`, `opencode-go/` | `OPENCODE_API_KEY` |
 | `openrouter/` | `OPENROUTER_API_KEY` |
 | `deepseek/`, `groq/`, `mistral/` | `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY` |
 | `amazon-bedrock/` (or `bedrock/`) | `AWS_BEARER_TOKEN_BEDROCK`, plus `AWS_REGION`; or OIDC with `AWS_ROLE_ARN` |
+| `vertex/` (or `google-vertex/`) | [No key, through Google Cloud](/shepherd/integrations/github-actions/#run-claude-on-google-vertex-ai), plus `provider.vertex_project` under `review:` in `.shepherd/config.yml`. Claude models only |
 | `openai-compatible/` | `OPENAI_COMPATIBLE_API_KEY`, plus `provider.base_url` under `review:` in `.shepherd/config.yml` |
 | `ollama/` | None for a local server at `http://127.0.0.1:11434`. `OLLAMA_BASE_URL` names another as a full URL (`http://gpu-box:11434`); `OLLAMA_HOST` is not read. `OLLAMA_API_KEY` is sent only to a server behind auth. Local review only: GitHub Actions cannot reach your machine |
 | `gateway/` | `AI_GATEWAY_API_KEY` |
@@ -38,6 +39,9 @@ The workflow passes these to the review step. The job's own `github.token` is th
 | `SHEPHERD_VERSION` | Variable | Optional CLI version, over the pin in the workflow |
 | `AWS_REGION` | Variable | The Bedrock region |
 | `AWS_ROLE_ARN` | Variable | Bedrock through OIDC instead of a key (`shepherd gate init --aws-oidc`) |
+| `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` | Variable | Claude [without a stored key](/shepherd/integrations/github-actions/#run-claude-without-a-stored-key) (`shepherd workflows --anthropic-oidc`) |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID` | Variable, optional | The rule's service account, and the workspace when the rule covers more than one |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT` | Variable | [Claude on Google Vertex AI](/shepherd/integrations/github-actions/#run-claude-on-google-vertex-ai) (`shepherd workflows --vertex-oidc`). The service account is optional |
 | `SHEPHERD_NOTIFY_WEBHOOK` | Secret | Slack Incoming Webhook or any JSON endpoint for review verdicts |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Secret | Runs the review through the Claude Code CLI on a Claude plan (`backends: [claude]` under `review:`) |
 | `CODEX_API_KEY` | Secret | Runs the review through the Codex CLI (`backends: [codex]`) |

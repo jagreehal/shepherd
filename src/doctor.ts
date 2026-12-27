@@ -7,7 +7,7 @@ import { z } from "zod";
 import { defaultBranchReader, defaultBranchRef, fetchPackLenses, ghFetch, ghFetchDir, loadPolicy, TEAM_FILES, type Config } from "./config.ts";
 import { bundledSkills } from "./install.ts";
 import { environmentLock, type Gh } from "./setup.ts";
-import { workflowChoices } from "../gate/src/policy.ts";
+import { workflowChoices } from "../gate/src/workflows.ts";
 import { lensProblems, pluginRoots, providerKeyEnv, skillDirs } from "./lens.ts";
 
 export type Check = { check: string; status: "ok" | "warn" | "fail"; detail: string; fix?: string };
@@ -187,7 +187,7 @@ export function doctor(bundleRoot: string, home: string, repo: string, personal:
   }
 
   const text = read(gate) ?? "";
-  const { environment, statusApp } = workflowChoices(text);
+  const { environment, statusApp, signIns } = workflowChoices(text);
   const gh = ghIn(repo);
 
   // A dispatched workflow runs from the default branch; one on `pull_request` runs as the pull request has it.
@@ -248,6 +248,7 @@ export function doctor(bundleRoot: string, home: string, repo: string, personal:
       else add("model key", "ok", `${key} is set in "${environment}" for ${loop}`);
     } else if (exposed && environment) add("model key", "warn", `${key} is a repository secret, which any branch's workflow can read`, `${set}, then gh secret delete ${key}`);
     else if (exposed) add("model key", "ok", `${key} is set for ${loop}`);
+    else if (key === "ANTHROPIC_API_KEY" && signIns.includes("anthropic")) add("model key", "ok", `no key: ${loop} runs through Anthropic workload identity`);
     else add("model key", "warn", `${key} is not set, so ${loop} cannot run`, set);
   }
 

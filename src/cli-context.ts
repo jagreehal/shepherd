@@ -76,7 +76,7 @@ export const USAGE = `usage: shepherd install   [--project | --target <dir>] [--
        shepherd eval export <case-id> <dir>
        shepherd eval import <case-id> <comments.json> --config <label> --login <reviewer> [--cost <usd>] [--duration-ms <n>]
        shepherd model-id <provider:model | provider/model>
-       shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>] [--status-app] [--ci-fix]
+       shepherd workflows [--upgrade] [--model <id>] [--environment <name>] [--aws-region <region>] [--anthropic-oidc] [--vertex-oidc] [--status-app] [--ci-fix]
        shepherd working --pr <n> --repo <owner/repo> [--head <sha>]
        shepherd notify --pr <n> --repo <owner/repo> --head <sha> --state success|failure|pending|error --file <description.txt>`;
 
@@ -94,6 +94,8 @@ export const { values: opts, positionals } = parseArgs({
     description: { type: "string" },
     global: { type: "boolean", default: false },
     model: { type: "string" }, // lens add: the lens's model; init, workflows: the session model, written to models.loop
+    "anthropic-oidc": { type: "boolean", default: false }, // workflows: Claude through Anthropic's workload identity federation, with no key
+    "vertex-oidc": { type: "boolean", default: false }, // workflows: Claude on Google Vertex AI, with no key
     "status-app": { type: "boolean", default: false }, // workflows: a GitHub App signs the shepherd check
     "ci-fix": { type: "boolean", default: false }, // workflows: add shepherd-fix.yml, which a `/fix` comment starts
     environment: { type: "string" }, // workflows: the GitHub environment whose secrets hold the model keys

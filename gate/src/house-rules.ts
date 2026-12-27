@@ -26,6 +26,15 @@ export type HouseRule = { file: string; text: string; linked: boolean; includes?
 /** The rules, what REVIEW.md's limits left out, and what the default branch has that git could not read: no approval stands without it. */
 export type HouseRules = { rules: HouseRule[]; skipped: string[]; unread: string[] };
 
+/** The house rules for one path beyond `given`, for a run that learns which files it changes as it goes. It throws when one can't be read. */
+export const rulesBeyond = (repoRoot: string, ref: string, given: HouseRule[]) => (file: string): HouseRule[] => {
+  const { rules, unread } = readHouseRules(repoRoot, ref, [file]);
+
+  if (unread.length) throw new Error(`${JSON.stringify(file)} is a person's to change: ${unread.join("; ")}`);
+
+  return rules.filter((r) => !given.some((g) => g.file === r.file));
+};
+
 /** Every directory from the root down to each changed path, shallowest first, so a nearer file reads later and wins. */
 function ruleDirs(paths: string[]): string[] {
   const dirs = new Set([""]);
