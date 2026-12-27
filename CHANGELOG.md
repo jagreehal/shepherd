@@ -1,5 +1,25 @@
 # @jagreehal/shepherd
 
+## 0.31.0
+
+### Minor Changes
+
+- d78a4c2: - The review reads CI's results on the pull request, with the log around the last error of a failed job.
+  - `/fix` repairs failed CI jobs beside Shepherd's findings. On an issue, `/fix <what you want>` makes the change on a new branch and links you to open the pull request. It follows the house rules nearest each file.
+  - Claude runs without a stored key, through Anthropic (`shepherd workflows --upgrade --anthropic-oidc`) or Google Vertex AI (a `vertex/` model and `--vertex-oidc`).
+  - The reviewer reads descriptions and comments as GitHub shows them, and `ignore_comments_from` names logins to leave out.
+  - Shepherd redacts more kinds of credential from what it posts: AWS, Slack, Google and Stripe keys, private keys and JSON web tokens.
+  - `shepherd pin` follows paths that go through links.
+- 527181b: - `shepherd pin` checks that a fix's test fails without the fix, for the reason its assertion names, and passes with it. Triage, ci-repair and the shepherd loop run it before a fix's thread resolves or its commit pushes.
+  - `shepherd local review` can use a model Ollama serves: set `SHEPHERD_MODEL=ollama/<model>`, with no key.
+  - `shepherd eval score` prints a 95% interval beside recall and precision, lists false positives on clean cases apart, and names a configuration only once the held-out cases hold at least 10 bugs and one clean case.
+  - Shepherd's git reads ignore replace refs and grafts, and refuse a repository with a graft file.
+  - The skills name the PR's host and repository in every `gh` command, and push through one documented procedure.
+
+### Patch Changes
+
+- f78178c: Fix commits rely on Shepherd's own checks and pins, and skip any `verify` or `simplify` skill your Claude Code session asks for before a commit.
+
 ## 0.30.0
 
 ### Minor Changes
