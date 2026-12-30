@@ -3,18 +3,18 @@ import starlight from '@astrojs/starlight';
 import { unified } from '@astrojs/markdown-remark';
 import starlightShadcn from 'starlight-shadcn';
 import remarkLinks from './src/remark-links.mjs';
-import remarkMermaid from './src/remark-mermaid.mjs';
+import remarkDiagrams from './src/remark-diagrams.mjs';
 
 const base = process.env.BASE ?? '/shepherd';
 export default defineConfig({
   site: process.env.SITE ?? 'https://jagreehal.github.io',
   base,
   trailingSlash: 'always',
-  markdown: { processor: unified({ remarkPlugins: [remarkMermaid, [remarkLinks, { defaultBase: '/shepherd', base }]] }) },
+  markdown: { processor: unified({ remarkPlugins: [remarkDiagrams, [remarkLinks, { defaultBase: '/shepherd', base }]] }) },
   integrations: [
     {
-      name: 'mermaid-flow-player',
-      hooks: { 'astro:config:setup': ({ injectScript }) => injectScript('page', "import '/src/scripts/flow-player.ts';") },
+      name: 'ondine-player',
+      hooks: { 'astro:config:setup': ({ injectScript }) => injectScript('page', "import 'ondine-player/element';") },
     },
     starlight({
       title: 'Shepherd',

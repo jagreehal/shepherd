@@ -134,7 +134,7 @@ const defined = (attrs: ReturnType<typeof iterationAttributes> | ReturnType<type
 
 /** Export the iteration and its steps through autotel. The SDK loads only here, so an unset endpoint costs nothing. */
 async function exportSpans(start: string, it: Iteration, stages: Stage[], now: Date): Promise<void> {
-  const { init, shutdown, getTracer, runWithSpan, SpanStatusCode } = await import("autotel");
+  const { init, flush: send, shutdown, getTracer, runWithSpan, SpanStatusCode } = await import("autotel");
 
   init({ service: process.env.OTEL_SERVICE_NAME || "shepherd" });
 
@@ -156,7 +156,12 @@ async function exportSpans(start: string, it: Iteration, stages: Stage[], now: D
   }
 
   root.end(now);
-  await shutdown();
+
+  try {
+    await send(); // it throws when no collector answers; `shutdown` only logs that
+  } finally {
+    await shutdown();
+  }
 }
 
 /**

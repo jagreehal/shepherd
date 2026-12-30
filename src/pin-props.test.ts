@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { subdirOf } from "./pin.ts";
 import { childEnv, relocate } from "./pin-run.ts";
 
@@ -37,7 +37,7 @@ function nodeWords(v: string): string[] {
 }
 
 describe("pin's path handling, over generated inputs", () => {
-  test("NODE_OPTIONS keeps its words; only paths into the checkout change", () => {
+  test("NODE_OPTIONS keeps its words; only paths into the checkout change", async () => {
     const from = mkdtempSync(path.join(tmpdir(), "shepherd-prop-opts-"));
     const to = path.join(tmpdir(), "pin copy", "green");
 
@@ -47,7 +47,7 @@ describe("pin's path handling, over generated inputs", () => {
       // A value node accepts: words written back by quoting each one that needs it.
       const quote = (w: string) => (/[ "\\]/.test(w) || w === "" ? `"${w.replace(/["\\]/g, "\\$&")}"` : w);
 
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(word, { maxLength: 5 }), (words) => {
           const value = words.map(quote).join(" ");
           const moved = relocate(from, to);
@@ -61,7 +61,7 @@ describe("pin's path handling, over generated inputs", () => {
       );
 
       // Raw values, quotes unbalanced or not: one that names no path comes back byte for byte.
-      fc.assert(
+      await fc.assert(
         fc.property(plain, (value) => {
           expect(childEnv({ NODE_OPTIONS: value }, from, to).NODE_OPTIONS).toBe(value);
         }),
@@ -72,7 +72,7 @@ describe("pin's path handling, over generated inputs", () => {
     }
   });
 
-  test("the launch directory is inside the checkout exactly when it resolves there", () => {
+  test("the launch directory is inside the checkout exactly when it resolves there", async () => {
     const sandbox = mkdtempSync(path.join(tmpdir(), "shepherd-prop-sub-"));
     const root = path.join(sandbox, "a", "b", "root");
 
@@ -80,7 +80,7 @@ describe("pin's path handling, over generated inputs", () => {
       mkdirSync(root, { recursive: true });
       const part = fc.constantFrom("..", ".", "x", "..x", ".x", "x y", "x,y");
 
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(part, { maxLength: 3 }), (parts) => {
           const target = path.resolve(root, ...parts);
 
@@ -97,7 +97,7 @@ describe("pin's path handling, over generated inputs", () => {
     }
   });
 
-  test("a mapped path reaches in the copy the file the original reaches in the checkout", () => {
+  test("a mapped path reaches in the copy the file the original reaches in the checkout", async () => {
     const sandbox = mkdtempSync(path.join(tmpdir(), "shepherd-prop-map-"));
     const from = path.join(sandbox, "live");
     const to = path.join(sandbox, "copy");
@@ -123,7 +123,7 @@ describe("pin's path handling, over generated inputs", () => {
       const part = fc.constantFrom("a", "a b,c", "..d", "link", "up", "self", ".", "..", "file.txt", "nope");
       const moved = relocate(from, to);
 
-      fc.assert(
+      await fc.assert(
         fc.property(fc.constantFrom(...roots), fc.array(part, { maxLength: 5 }), (root, parts) => {
           const original = [root, ...parts].join("/");
           let file: number;

@@ -48,13 +48,13 @@ The site uses the [starlight-shadcn](https://github.com/jagreehal/starlight-shad
 
 ## Diagrams
 
-Write a diagram as a ` ```mermaid ` fence. `docs/src/remark-mermaid.mjs` turns each fence into a `<pre class="mermaid">` block, and [mermaid-flow-player](https://github.com/jagreehal/mermaid-flow-player) turns that block into a player with play, step and zoom controls. `docs/src/scripts/flow-player.ts` loads both on each page, with Mermaid from the bundle.
+Write a diagram as a ` ```mermaid ` fence. When the docs build, `docs/src/remark-diagrams.mjs` compiles each fence with [ondine-player](https://github.com/jagreehal/ondine-player) into a drawing with play and step controls. A diagram that doesn't compile fails the build with its file and line.
 
 Keep each diagram readable as a player:
 
 - **Node ids**: use short, stable ids such as `A` or `SW`. The player steps through nodes by id.
-- **Labels**: write plain text, with no `<br/>`. Mermaid wraps long labels on its own.
-- **Direction**: use `flowchart TD`. A top-down diagram stays readable at the content width; a wide left-to-right one shrinks.
+- **Labels**: write plain text, with no `<br/>`. Long labels wrap on their own.
+- **Direction**: use `flowchart TD`. A top-down diagram stays readable at the content width; readers pan to see all of a wide left-to-right one.
 
 ## Add a guide
 
