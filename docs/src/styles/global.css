@@ -68,63 +68,40 @@
     --sidebar-ring: oklch(0.556 0 0);
 }
 
-/* mermaid-flow-player: drive the player and the diagrams from the shadcn tokens above, so both
-   follow light and dark mode. Set on the element so they beat the player's injected :root defaults. */
-mermaid-flow-player {
-  --mf-font-family: var(--sl-font, ui-sans-serif, system-ui, sans-serif);
-  --mf-active-stroke: var(--primary);
-  --mf-active-color: var(--primary);
-  --mf-visited-stroke: var(--muted-foreground);
-  --mf-visited-color: var(--muted-foreground);
-  --mf-error-color: var(--destructive);
-  --mf-control-bg: var(--background);
-  --mf-control-border: var(--border);
-  --mf-control-text: var(--foreground);
-  --mf-control-hover-bg: var(--accent);
-  --mf-control-active-bg: var(--muted);
-  --mf-control-border-radius: calc(var(--radius) - 2px);
-  --mf-control-primary-bg: var(--primary);
-  --mf-control-primary-text: var(--primary-foreground);
-  --mf-control-primary-hover-bg: color-mix(in oklab, var(--primary) 85%, var(--background));
-  --mf-narration-bg: var(--muted);
-  --mf-narration-border: var(--border);
-  --mf-narration-text: var(--muted-foreground);
-  --mf-narration-border-radius: var(--radius);
-  --mf-interactive-current-color: var(--primary);
-  --mf-interactive-available-color: var(--muted-foreground);
-  --mf-interactive-visited-color: var(--muted-foreground);
-  --mf-viewport-border: var(--border);
+/* ondine-player: drive the player and the diagrams from the shadcn tokens above, so both
+   follow light and dark mode. */
+ondine-player {
+  display: block;
+  margin-bottom: 1.75rem;
+  --ondine-bg: var(--background);
+  --ondine-fg: var(--foreground);
+  --ondine-muted: var(--muted-foreground);
+  --ondine-line: var(--muted-foreground);
+  --ondine-surface: var(--card);
+  --ondine-surface-alt: var(--muted);
+  --ondine-border: var(--border);
+  --ondine-stroke: 1px;
+  --ondine-font: var(--sl-font, ui-sans-serif, system-ui, sans-serif);
+  --op-font-family: var(--sl-font, ui-sans-serif, system-ui, sans-serif);
+  --op-active-stroke: var(--primary);
+  --op-active-color: var(--primary);
+  --op-visited-stroke: var(--muted-foreground);
+  --op-visited-color: var(--muted-foreground);
+  --op-error-color: var(--destructive);
+  --op-control-bg: var(--background);
+  --op-control-border: var(--border);
+  --op-control-text: var(--foreground);
+  --op-control-hover-bg: var(--accent);
+  --op-control-active-bg: var(--muted);
+  --op-control-border-radius: calc(var(--radius) - 2px);
+  --op-control-primary-bg: var(--primary);
+  --op-control-primary-text: var(--primary-foreground);
+  --op-control-primary-hover-bg: color-mix(in oklab, var(--primary) 85%, var(--background));
+  --op-viewport-bg: var(--background);
+  --op-viewport-border: var(--border);
 }
 
 /* The narration bar is off, so the controls need their own gap below the diagram. */
-mermaid-flow-player .mfp-controls {
+ondine-player .op-controls {
   margin-top: 0.75rem;
-}
-mermaid-flow-player {
-  display: block;
-  margin-bottom: 1.75rem;
-}
-
-/* Mermaid's own colours. :where() keeps specificity at zero, so the player's step
-   highlights (also !important, but with a class) still win over these. */
-:where(mermaid-flow-player) :where(.node, .cluster) :where(rect, polygon, circle, path) {
-  fill: var(--card) !important;
-  stroke: var(--border) !important;
-}
-:where(mermaid-flow-player) :where(.cluster) :where(rect) {
-  fill: var(--muted) !important;
-}
-:where(mermaid-flow-player) :where(.nodeLabel, .cluster-label, .edgeLabel, .label, text) {
-  color: var(--foreground) !important;
-  fill: var(--foreground) !important;
-}
-:where(mermaid-flow-player) :where(.edgeLabel, .edgeLabel p, .labelBkg) {
-  background-color: var(--background) !important;
-}
-:where(mermaid-flow-player) :where(.flowchart-link, .edgePath path, .transition) {
-  stroke: var(--muted-foreground) !important;
-}
-:where(mermaid-flow-player) :where(marker path, .arrowheadPath) {
-  fill: var(--muted-foreground) !important;
-  stroke: var(--muted-foreground) !important;
 }
