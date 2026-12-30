@@ -1,5 +1,18 @@
 # @jagreehal/shepherd
 
+## 0.32.0
+
+### Minor Changes
+
+- 42a4916: - Swarm backs each HIGH or CRITICAL behaviour finding on your own pull requests and local changes with a failing test, run in a throwaway copy.
+  - `shepherd pin --snapshot --commit <sha>` copies a commit's files to a temp directory, and `shepherd pin --seal <snapshot>` keeps the copy to its own files.
+  - Swarm installs dependencies offline, from what your machine has cached.
+
+### Patch Changes
+
+- fc3aebd: - Shepherd ships with the latest model provider, AI SDK and telemetry libraries.
+  - The `invoke_agent` telemetry span is named `invoke_agent` alone. The model name stays on the `chat` spans.
+
 ## 0.31.0
 
 ### Minor Changes
