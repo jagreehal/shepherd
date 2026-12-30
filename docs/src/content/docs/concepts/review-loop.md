@@ -92,7 +92,8 @@ flowchart TD
       L5[review-slop]
     end
     W1 & W2 --> VF{HIGH or CRITICAL?}
-    VF -- yes --> V2[Second model quotes the code or drops it]
+    VF -- yes --> RP[Failing test in a throwaway copy, on your own changes]
+    RP --> V2[Second model quotes the code or drops it]
     VF -- no --> P
     V2 --> P[Inline comments and one summary comment]
 ```
@@ -103,6 +104,16 @@ The two waves split the work:
 - **Second wave**: runs only if the router asks for another lens on risky hunks.
 
 The lenses don't repeat what the tools already found.
+
+### Reproduce a finding with a failing test
+
+On your own pull requests, and with `--local`, swarm turns each HIGH or CRITICAL finding about behaviour into a failing test before the second model checks it:
+
+1. Swarm copies the code under review to a temp directory with `shepherd pin --snapshot`. Your checkout stays as it is.
+2. It installs the copy's dependencies offline from the lockfile, then runs `shepherd pin --seal` so the test loads the copy's files.
+3. It writes one test for the finding's input and the result your code promises, then runs it. The failing line goes into the finding.
+
+Swarm checks a finding by reading the code when it concerns security, when the pull request is someone else's, or when the test needs a package this machine hasn't cached.
 
 ## Triage
 

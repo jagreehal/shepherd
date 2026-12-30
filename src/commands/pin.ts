@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { ghThreads, snapshot, verdict } from "../acceptance.ts";
 import { pinCheck } from "../pin.ts";
-import { dropSnapshot, snapshotTree } from "../pin-state.ts";
+import { commitSha, dropSnapshot, leftOut, sealSnapshot, snapshotCommit, snapshotTree } from "../pin-state.ts";
 import { opts, positionals, timeoutMs, repoRoot, orExit, timeoutProblem } from "../cli-context.ts";
 
 /** `shepherd pin`, `acceptance`: false for any other command. */
@@ -11,7 +11,15 @@ export async function runPin(): Promise<boolean> {
   const [command, sub, skillRef, ...rest] = positionals;
 
   if (command === "pin" && opts.snapshot) {
-    console.log(snapshotTree(repoRoot));
+    const sha = opts.commit === undefined ? undefined : orExit(() => commitSha(repoRoot, opts.commit!));
+    const missing = orExit(() => leftOut(repoRoot, sha));
+
+    console.log(orExit(() => (sha ? snapshotCommit(repoRoot, sha) : snapshotTree(repoRoot))));
+
+    // On stderr, since the caller reads the path from stdout. Quoted: a path can hold a newline.
+    for (const p of missing) console.error(`nested repository left out: ${JSON.stringify(p)}`);
+  } else if (command === "pin" && opts.seal) {
+    for (const p of orExit(() => sealSnapshot(opts.seal!))) console.log(`link removed: ${JSON.stringify(p)}`);
   } else if (command === "pin" && opts.drop) {
     orExit(() => dropSnapshot(opts.drop!));
   } else if (command === "pin" && sub) {
