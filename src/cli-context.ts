@@ -60,7 +60,7 @@ export const USAGE = `usage: shepherd install   [--project | --target <dir>] [--
        shepherd preview [--recipe <name>] [--base <ref>] [--working-tree]
        shepherd doctor [--json]
        shepherd acceptance <suggest|local> [--pr <n>] -- <agent command>...
-       shepherd pin --snapshot | --drop <snapshot>
+       shepherd pin --snapshot [--commit <sha>] | --seal <snapshot> | --drop <snapshot>
        shepherd pin [--commit <sha> [--revert <fix>]] [--before <tree>] --expect <text> [--timeout <seconds>] -- <test command>...
        shepherd trace event <stage> <start|end> --pr <n> [--round <n>] [--outcome ok|failed|skipped] [--retries <n>] [--head <sha>]
        shepherd trace flush --pr <n> --repo <owner/repo> --head <sha> --outcome <how it ended> [--base <sha>] [--ci-run <id> --ci-attempt <n>] [--related <traceparent>]...
@@ -126,8 +126,9 @@ export const { values: opts, positionals } = parseArgs({
     yes: { type: "boolean", short: "y", default: false }, // init: set the secrets and the approval setting without asking
     commit: { type: "string" }, // pin: the fix commit to check; without it, the working tree's change
     before: { type: "string" }, // pin: the baseline: a commit, a tree, or a --snapshot path; without it, the commit's parent or HEAD
-    snapshot: { type: "boolean" }, // pin: copy the working tree to a temp directory and print its path
+    snapshot: { type: "boolean" }, // pin: copy the working tree, or --commit's files, to a temp directory and print its path
     drop: { type: "string" }, // pin: delete a snapshot directory
+    seal: { type: "string" }, // pin: delete a snapshot's links that lead outside it
     revert: { type: "string" }, // pin: with --commit, check this one fix on that later head, red taking out only its diff
     expect: { type: "string" }, // pin: the assertion's own failure message, which the red run must print
     pr: { type: "string" }, // acceptance: the PR whose threads must stay as they were; trace: the PR; summary, inline: the PR whose review threads a link may name

@@ -416,6 +416,32 @@ describe("skill pack", () => {
     expect(swarm).not.toContain("Skip when the plan is empty.");
   });
 
+  test("swarm reproduces findings only where it may run the code, and never a security one", () => {
+    const flat = (rel: string) => readFileSync(path.join(SKILLS, "swarm", rel), "utf8").replace(/\s+/g, " ");
+    const swarm = flat("SKILL.md");
+    const recipe = flat("references/reproduce.md");
+
+    for (const rule of [
+      "Only on a PR by the logged-in user, or with `--local`, turn each finding now graded HIGH or CRITICAL that is about behaviour into a failing test before the verifier starts, as `references/reproduce.md` says",
+      "A user's leave to run Step 2's checks on someone else's PR does not cover these tests",
+      "A test that could not be written or run never refutes a finding.",
+      "The verifier only reads: tell it to run no code",
+    ]) expect(swarm).toContain(rule);
+
+    // Grading comes first, so a finding it promotes to HIGH is reproduced too.
+    expect(swarm.indexOf("**Grade first.**")).toBeGreaterThan(0);
+    expect(swarm.indexOf("**Grade first.**")).toBeLessThan(swarm.indexOf("**Then reproduce.**"));
+
+    for (const rule of [
+      "A reproducing test for a security finding is a working exploit: trace it.",
+      'On a PR: `snapshot="$(shepherd pin --snapshot --commit <head_sha>)"` - With `--local`: `snapshot="$(shepherd pin --snapshot)"`',
+      "the frozen-lockfile command plus `--offline --ignore-scripts`",
+      "When there is no lockfile, or the install fails, trace every finding that needs a dependency; never retry online.",
+      'run `shepherd pin --seal "$snapshot"`',
+      "`pkill` and `killall` match the user's own apps",
+    ]) expect(recipe).toContain(rule);
+  });
+
   test("swarm reports every lens's status, so a lens that did not finish never reads as clean", () => {
     const block = /```json\n([\s\S]*?)```/.exec(readFileSync(path.join(SKILLS, "swarm", "SKILL.md"), "utf8"))?.[1] ?? "{}";
     expect(JSON.parse(block).lenses[0]).toMatchObject({ status: "ok", findings: 0, skill_blob: "" });

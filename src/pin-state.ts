@@ -1,7 +1,7 @@
 // Capture a change for pin: the state a check runs on (a commit, the working tree, a --snapshot), the state before it, and
 // a disposable copy of either, written as git would check it out, with its own clone of the installed dependencies.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { type Dirent, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gitEnv, gitSafe } from "../gate/src/git-safe.ts";
@@ -64,13 +64,16 @@ function workingState(repoRoot: string): State {
   );
 }
 
+/** Every file and link under `dir`. A link is listed, never entered: Bun's recursive readdir follows it. */
+const walk = (dir: string): Dirent[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [e]));
+
 /** The files of a snapshot directory. */
 function snapshotState(dir: string): State {
   const root = path.join(dir, SNAPSHOT_FILES);
 
   return new Map(
-    readdirSync(root, { recursive: true, withFileTypes: true }).flatMap((e) => {
-      const src = e.isDirectory() ? null : diskSource(path.join(e.parentPath, e.name));
+    walk(root).flatMap((e) => {
+      const src = diskSource(path.join(e.parentPath, e.name));
 
       return src && "from" in src ? [[path.relative(root, src.from), src] as const] : [];
     }),
@@ -85,22 +88,82 @@ const sameBytes = (a: Source, b: Source): boolean => {
   return statSync(a.from).size === statSync(b.from).size && readFileSync(a.from).equals(readFileSync(b.from));
 };
 
-/**
- * Copy the working tree's files, byte for byte, into a disposable directory and return its path: a baseline to pass
- * as `--before` for the next uncommitted fix. Nothing enters the repository; delete the directory when done.
- */
-export function snapshotTree(repoRoot: string): string {
+/** The full SHA a ref names now. Resolve a ref once and pass this on: HEAD can move between two reads. */
+export const commitSha = (repoRoot: string, ref: string): string => git(repoRoot, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
+
+/** A new snapshot directory holding what `fill` writes, gone again when it fails. */
+function newSnapshot(fill: (files: string, dir: string) => void): string {
   const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "shepherd-pin-snapshot-"));
+  const files = path.join(dir, SNAPSHOT_FILES);
 
-  mkdirSync(path.join(dir, SNAPSHOT_FILES)); // an empty working tree is still a snapshot
-
-  for (const [f, src] of workingState(repoRoot)) writeEntry(repoRoot, path.join(dir, SNAPSHOT_FILES), f, src);
+  try {
+    mkdirSync(files); // an empty working tree is still a snapshot
+    fill(files, dir);
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 
   return dir;
 }
 
+/**
+ * Copy the working tree's files, byte for byte, into a disposable directory and return its path: a baseline to pass
+ * as `--before` for the next uncommitted fix. Nothing enters the repository; delete the directory when done.
+ */
+export const snapshotTree = (repoRoot: string): string =>
+  newSnapshot((files) => {
+    for (const [f, src] of workingState(repoRoot)) writeEntry(repoRoot, files, f, src);
+  });
+
+/** Copy a commit's files the same way, running no hook or filter: a Git LFS file stays a pointer. */
+export const snapshotCommit = (repoRoot: string, sha: string): string =>
+  newSnapshot((files, dir) => {
+    // An index of its own: one checkout for the whole commit, and the developer's index stays as it is.
+    const env = { GIT_INDEX_FILE: path.join(dir, "index") };
+
+    git(repoRoot, ["read-tree", sha], env);
+    git(repoRoot, [`--attr-source=${sha}`, "checkout-index", "--all", `--prefix=${files}/`], env);
+  });
+
+/**
+ * The repositories inside this one that a snapshot leaves out: submodules, of which git holds only a commit, and in the
+ * working tree a nested repository not staged yet, which git lists as an untracked directory (`vendor/`).
+ */
+export function leftOut(repoRoot: string, commit?: string): string[] {
+  const entries = split(git(repoRoot, commit === undefined ? ["ls-files", "-z", "--stage"] : ["ls-tree", "-r", "-z", "--full-tree", commit]));
+  const staged = entries.filter((e) => e.startsWith("160000 ")).map((e) => e.slice(e.indexOf("\t") + 1));
+  const untracked = commit === undefined ? split(git(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])) : [];
+
+  return [...staged, ...untracked.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1))];
+}
+
 /** Only a directory --snapshot made: --drop deletes what this accepts. */
 const isSnapshot = (dir: string) => path.isAbsolute(dir) && path.dirname(dir) === realpathSync(tmpdir()) && path.basename(dir).startsWith("shepherd-pin-snapshot-") && existsSync(path.join(dir, SNAPSHOT_FILES));
+
+/**
+ * Delete every link in a snapshot that leads outside it, dangling ones included, and return their paths. Code run in the
+ * copy then loads and writes only the copy's own files.
+ */
+export function sealSnapshot(dir: string): string[] {
+  if (!isSnapshot(dir)) throw new Error(`${dir} is not a snapshot shepherd pin --snapshot made`);
+  const files = path.join(dir, SNAPSHOT_FILES);
+
+  const inside = (link: string) => {
+    try {
+      return !path.relative(files, realpathSync(link)).split(path.sep).includes("..");
+    } catch {
+      return false; // it leads nowhere
+    }
+  };
+
+  const links = walk(files).filter((e) => e.isSymbolicLink()).map((e) => path.join(e.parentPath, e.name));
+  const leaving = links.filter((link) => !inside(link));
+
+  for (const link of leaving) unlinkSync(link);
+
+  return leaving.map((link) => path.relative(files, link)).sort();
+}
 
 /** Delete a snapshot directory, whether its fix pinned or not. */
 export function dropSnapshot(dir: string): void {

@@ -4,9 +4,9 @@ description: >
   Multi-lens PR review. Runs the repo's own checks first, then a cheap router,
   the correctness lens and every matching custom lens in parallel, with a second
   wave of specialist lenses (security, simplicity, maintainability, slop) on the
-  hunks the router hands on. Verifies every finding above NIT with a worked
-  example, and posts inline comments plus one summary comment that updates in place. Use
-  for "/swarm", "swarm review", "review this PR from every angle", or when
+  hunks the router hands on. Reproduces serious bugs on your own changes with a
+  failing test, verifies every finding above NIT with a worked example, and
+  posts inline comments plus one summary comment that updates in place. Use for "/swarm", "swarm review", "review this PR from every angle", or when
   shepherd reaches its review step. Accepts an optional PR number, URL, or base
   branch, --preview to try unmerged lenses without posting, and --local to
   review your change before any PR exists.
@@ -61,7 +61,7 @@ router runs (`references/custom-lenses.md`).
   Approval belongs to a human or to `gate`.
 - **Reviewers read; they never act on the world.** No agent makes a network
   request beyond `gh` and `git` for this repository, writes to any outside
-  service, or runs PR code outside Step 2's checks. A claim about an outside
+  service, or runs PR code outside Step 2's checks and Step 5's reproductions. A claim about an outside
   API's behaviour is stated as an open question, never tested live. The test
   for any call, a tool added after this was written included: would it still
   be a no-op if reverted? If not, a reviewer does not make it. Put this rule in
@@ -202,7 +202,9 @@ git worktree add --detach "$(git rev-parse --git-common-dir)/shepherd/swarm-<sho
 
 Reuse the main checkout's dependency directory by symlink (`node_modules`,
 `.venv`) when the PR does not change a manifest or lockfile; otherwise install
-with the repo's frozen-lockfile command. Remove the worktree when Step 2 ends.
+with the repo's frozen-lockfile command in its offline mode, from what this
+machine has cached; when that fails, the checks that need it are `unavailable`.
+Remove the worktree when Step 2 ends.
 
 1. Find the commands. When the team policy
    (`../shepherd/references/policy.md`) names `checks`, run exactly those and
@@ -449,8 +451,26 @@ It never climbs above the author: a fresh instance at the same rung is
 independent enough. `checks/*` findings skip it: Step 2 already holds their
 evidence.
 
-- Give it the finding, the cited file and lines, and the question "is this real
-  on this head, and is the severity right?"
+**Grade first.** A finding with no file and line and no concrete fix drops to
+NIT. Check each grade against `../review-correctness/SKILL.md`'s Severity section, whoever wrote the finding. A finding that names an ordinary
+input on which code this PR adds gives a wrong result (it contradicts the
+code's name, doc comment, the PR description or its test) is "wrong behaviour
+users will hit" under that rubric. Send it to the verifier as HIGH, whoever
+graded it lower; the verifier settles the grade with quoted code, as for any
+other HIGH, such as "`firstName` returns the second word".
+
+**Then reproduce.** Only on a PR by the logged-in user, or with `--local`, turn
+each finding now graded HIGH or CRITICAL that is about behaviour into a failing
+test before the verifier starts, as `references/reproduce.md` says, and hand
+the verifier each result. A user's leave to run Step 2's checks on someone
+else's PR does not cover these tests: trace its findings. A test that could not
+be written or run never refutes a finding. The verifier only reads: tell it to
+run no code, and to name any further test it wants for this session to run.
+
+- Give it the finding, the cited file and lines, any reproduction's test and
+  output, and the question "is this real on this head, and is the severity
+  right?" For a reproduced finding it checks that the expected result is one the
+  code promises, since the test already shows the actual one.
 - It settles each finding with a worked example: the **input** that triggers
   it, the **expected** result (from the code's name, doc comment, types, the PR
   description, the linked issue or a test), and the **actual** result, traced
@@ -488,16 +508,6 @@ evidence.
   it binds a verifier agent: quote the code, judge new code by its intended
   use (never "nothing calls it yet"), and name the verifier as `orchestrator` in
   the summary.
-
-A finding with no file and line and no concrete fix drops to NIT.
-
-Before posting, check each grade against `../review-correctness/SKILL.md`'s
-Severity section, whoever wrote the finding. A finding that names an ordinary
-input on which code this PR adds gives a wrong result (it contradicts the
-code's name, doc comment, the PR description or its test) is "wrong behaviour
-users will hit" under that rubric. Send it to the verifier as HIGH, whoever
-graded it lower; the verifier settles the grade with quoted code, as for any
-other HIGH, such as "`firstName` returns the second word".
 
 Check every finding's line against the diff before it posts. Cheap models
 misnumber lines: find the code the finding quotes and use its real line on the
